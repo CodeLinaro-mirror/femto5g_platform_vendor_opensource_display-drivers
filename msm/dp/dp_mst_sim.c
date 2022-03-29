@@ -169,6 +169,7 @@ static int dp_sim_read_edid(struct dp_sim_device *sim_dev,
 {
 	u8 *buf = (u8 *)msg->buffer;
 	u32 addr;
+	size_t size;
 
 	if (!sim_dev->port_num || !msg->size)
 		return 0;
@@ -179,8 +180,11 @@ static int dp_sim_read_edid(struct dp_sim_device *sim_dev,
 			memcpy(msg->buffer, &sim_dev->ports[0].edid[addr],
 					msg->size);
 		} else if (addr < sim_dev->ports[0].edid_size) {
-			memcpy(msg->buffer, &sim_dev->ports[0].edid[addr],
-					sim_dev->ports[0].edid_size - addr);
+			size = sim_dev->ports[0].edid_size - addr;
+			memcpy(msg->buffer, &sim_dev->ports[0].edid[addr], size);
+			memset(msg->buffer + size, 0, msg->size - size);
+		} else {
+			memset(msg->buffer, 0, msg->size);
 		}
 		sim_dev->edid_addr += msg->size;
 		sim_dev->edid_addr &= 0xFF;
@@ -1398,6 +1402,8 @@ static int dp_sim_debug_init(struct dp_sim_device *sim_dev)
 	for (i = 0; i < sim_dev->port_num; i++) {
 		edid_entry = devm_kzalloc(sim_dev->dev,
 				sizeof(*edid_entry), GFP_KERNEL);
+		if (!edid_entry)
+			continue;
 		edid_entry->index = i;
 		edid_entry->sim_dev = sim_dev;
 		scnprintf(name, sizeof(name), "edid-%d", i);
