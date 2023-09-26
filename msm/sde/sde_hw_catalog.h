@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
  */
 
@@ -219,8 +219,8 @@ enum {
 #define SYS_CACHE_NO_ALLOC	BIT(4)
 
 /* default line padding ratio limitation */
-#define MAX_VPADDING_RATIO_M	93
-#define MAX_VPADDING_RATIO_N	45
+#define MAX_VPADDING_RATIO_M	63
+#define MAX_VPADDING_RATIO_N	15
 
 /**
  * sde_sys_cache_type: Types of system cache supported
