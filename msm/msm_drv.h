@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
  * Copyright (C) 2013 Red Hat
 
@@ -1520,6 +1520,18 @@ static inline void __init dp_display_register(void)
 {
 }
 static inline void __exit dp_display_unregister(void)
+{
+}
+#endif /* CONFIG_DRM_MSM_DP */
+
+#if IS_ENABLED(CONFIG_DRM_MSM_DP)
+void __init dp_sim_register(void);
+void __exit dp_sim_unregister(void);
+#else
+static inline void __init dp_sim_register(void)
+{
+}
+static inline void __exit dp_sim_unregister(void)
 {
 }
 #endif /* CONFIG_DRM_MSM_DP */

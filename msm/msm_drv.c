@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
  * Copyright (C) 2013 Red Hat
 
@@ -2462,6 +2462,7 @@ static int __init msm_drm_register(void)
 	sde_wb_register();
 	dsi_display_register();
 	msm_hdcp_register();
+	dp_sim_register();
 	dp_display_register();
 	msm_dsi_register();
 	msm_edp_register();
@@ -2479,6 +2480,7 @@ static void __exit msm_drm_unregister(void)
     msm_dsi_unregister();
     dp_display_unregister();
     msm_hdcp_unregister();
+    dp_sim_unregister();
     dsi_display_unregister();
     sde_wb_unregister();
     sde_rotator_smmu_driver_unregister();
