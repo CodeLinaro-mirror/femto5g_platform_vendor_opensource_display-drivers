@@ -1380,7 +1380,9 @@ static int dp_display_process_hpd_high(struct dp_display_private *dp)
 	if (dp_display_hpd_irq_pending(dp))
 		goto end;
 
-	if (!rc && !dp_display_state_is(DP_STATE_ABORTED))
+	if (dp->parser->force_connect_mode)
+		dp_display_send_force_connect_event(dp);
+	else if (!rc && !dp_display_state_is(DP_STATE_ABORTED))
 		dp_display_send_hpd_notification(dp);
 
 	goto end;
@@ -1395,9 +1397,8 @@ err_state:
 err_unlock:
 	mutex_unlock(&dp->session_lock);
 end:
-	if (dp->parser->force_connect_mode)
-		dp_display_send_force_connect_event(dp);
 	SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_EXIT, dp->state, rc);
+
 	return rc;
 }
 
@@ -2530,6 +2531,7 @@ skip_node_name:
 		if (rc)
 			DP_ERR("Host init Failed");
 		dp_display_process_hpd_high(dp);
+		dp_display_send_hpd_notification(dp);
 	}
 
 	return rc;
