@@ -4259,7 +4259,7 @@ static int dp_pm_prepare(struct device *dev)
 	mutex_unlock(&dp->session_lock);
 	SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_EXIT, dp->state);
 
-	if (dp->parser->force_connect_mode) {
+	if (dp->parser && dp->parser->force_connect_mode) {
 		u32 sim_mode = 0;
 		mutex_lock(&dp->session_lock);
 		dp_sim_get_sim_mode(dp->aux_bridge, &sim_mode);
@@ -4299,7 +4299,7 @@ static void dp_pm_complete(struct device *dev)
 		dp->ctrl->abort(dp->ctrl, false);
 	}
 
-	if (dp->parser->force_connect_mode) {
+	if (dp->parser && dp->parser->force_connect_mode) {
 		u32 sim_mode = 0;
 		dp_sim_get_sim_mode(dp->aux_bridge, &sim_mode);
 		DP_INFO("sim_mode=0x%X  hpd=%d\n", sim_mode, dp->hpd->hpd_high);
