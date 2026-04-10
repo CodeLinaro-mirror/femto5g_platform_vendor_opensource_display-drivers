@@ -2075,7 +2075,16 @@ cp_irq:
 	}
 
 mst_attention:
-	dp_display_mst_attention(dp);
+	/**
+	 * For light weight DP MST, AUX simulator will generates dummy HPD_IRQ
+	 * to simulate the MST sideband messages, need to ignore the HDP_IRQ
+	 * from the sink device.
+	 */
+	if (!dp_sim_is_skip_mst(dp->aux_bridge))
+		dp_display_mst_attention(dp);
+	else
+		DP_DEBUG("ignored mst hpd_irq\n");
+
 exit:
 	SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_EXIT, dp->state);
 }
