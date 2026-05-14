@@ -816,7 +816,8 @@ static void _dp_mst_bridge_pre_disable_part2(struct dp_mst_bridge *dp_bridge)
 		return;
 	}
 
-	mst->mst_fw_cbs->check_act_status(&mst->mst_mgr);
+	if (!dp_display->force_connect_mode)
+		mst->mst_fw_cbs->check_act_status(&mst->mst_mgr);
 
 #if (KERNEL_VERSION(6, 1, 0) > LINUX_VERSION_CODE)
 	mst->mst_fw_cbs->update_payload_part2(&mst->mst_mgr);
@@ -2200,12 +2201,51 @@ static void dp_mst_destroy_fixed_connector(struct drm_connector *connector)
 	struct sde_connector *c_conn = to_sde_connector(connector);
 	struct dp_display *dp_display = c_conn->display;
 	struct dp_mst_private *dp_mst = dp_display->dp_mst_prv_info;
+#if (KERNEL_VERSION(6, 1, 0) <= LINUX_VERSION_CODE)
+	struct drm_dp_mst_topology_state *mst_state;
+	struct drm_dp_mst_atomic_payload *payload;
+#endif
 	int i;
 
 	DP_MST_DEBUG("enter\n");
 
 	if (dp_mst->dp_display->force_connect_mode) {
 		DP_MST_DEBUG("skipped for force connect mode\n");
+#if (KERNEL_VERSION(6, 1, 0) <= LINUX_VERSION_CODE)
+		for (i = 0; i < MAX_DP_MST_DRM_BRIDGES; i++) {
+			if (dp_mst->mst_bridge[i].fixed_connector == connector) {
+				drm_modeset_lock_all(connector->dev);
+				struct dp_mst_bridge *mst_bridge = &dp_mst->mst_bridge[i];
+				mst_state = to_drm_dp_mst_topology_state(dp_mst->mst_mgr.base.state);
+				payload = drm_atomic_get_mst_payload_state(mst_state, c_conn->mst_port);
+
+				if (!payload) {
+					DP_ERR("mst bridge [%d] null payload\n", mst_bridge->id);
+					drm_modeset_unlock_all(connector->dev);
+					break;
+				}
+
+				if (!payload->delete) {
+					payload->pbn = 0;
+					payload->delete = true;
+					mst_state->payload_mask &= ~BIT(payload->vcpi - 1);
+				}
+
+#if (KERNEL_VERSION(6, 1, 25) <= LINUX_VERSION_CODE)
+				dp_mst->mst_fw_cbs->reset_vcpi_slots(&dp_mst->mst_mgr, mst_state, payload, payload);
+#else
+				dp_mst->mst_fw_cbs->reset_vcpi_slots(&dp_mst->mst_mgr, mst_state, payload);
+#endif
+
+				_dp_mst_update_timeslots(dp_mst, mst_bridge, c_conn->mst_port);
+
+				DP_MST_DEBUG("reset vcpi for fixed connector %d, bridge [%d]\n",
+						DRMID(connector), mst_bridge->id);
+				drm_modeset_unlock_all(connector->dev);
+				break;
+			}
+		}
+#endif
 		return;
 	}
 
