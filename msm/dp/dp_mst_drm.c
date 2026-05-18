@@ -200,10 +200,10 @@ struct dp_mst_encoder_info_cache {
 struct dp_mst_private dp_mst;
 struct dp_mst_encoder_info_cache dp_mst_enc_cache;
 
-static void dp_mst_register_connector(struct drm_connector *connector);
+static int dp_mst_register_connector(struct drm_connector *connector);
 static void dp_mst_destroy_connector(struct drm_connector *connector);
 
-static void dp_mst_register_fixed_connector(struct drm_connector *connector);
+static int dp_mst_register_fixed_connector(struct drm_connector *connector);
 static void dp_mst_destroy_fixed_connector(struct drm_connector *connector);
 
 static struct drm_private_state *dp_mst_duplicate_bridge_state(
@@ -1883,7 +1883,7 @@ dp_mst_add_connector(struct drm_dp_mst_topology_mgr *mgr,
 	return connector;
 }
 
-static void dp_mst_register_connector(struct drm_connector *connector)
+static int dp_mst_register_connector(struct drm_connector *connector)
 {
 	struct sde_connector *c_conn;
 	struct dp_display *dp_display;
@@ -1892,21 +1892,21 @@ static void dp_mst_register_connector(struct drm_connector *connector)
 
 	if (IS_ERR_OR_NULL(connector)) {
 		DP_MST_INFO("invalid connector\n");
-		return;
+		return -EINVAL;
 	}
 
 	c_conn = to_sde_connector(connector);
 	dp_display = c_conn->display;
 	if (IS_ERR_OR_NULL(dp_display)) {
 		DP_MST_INFO("invalid dp_display\n");
-		return;
+		return -EINVAL;
 	}
 
 	if (dp_display->force_connect_mode) {
 		connector->status = connector_status_connected;
 		DP_MST_INFO("set connector->status to connected for force connect mode\n");
 		DP_MST_INFO("register mst connector id:%d\n", connector->base.id);
-		return;
+		return 0;
 	}
 
 	if (connector->funcs && connector->funcs->detect) {
@@ -1917,6 +1917,8 @@ static void dp_mst_register_connector(struct drm_connector *connector)
 	}
 
 	DP_MST_INFO("register mst connector id:%d\n", connector->base.id);
+
+	return 0;
 }
 
 static void dp_mst_destroy_connector(struct drm_connector *connector)
@@ -2172,14 +2174,28 @@ dp_mst_add_fixed_connector(struct drm_dp_mst_topology_mgr *mgr,
 	return connector;
 }
 
-static void dp_mst_register_fixed_connector(struct drm_connector *connector)
+static int dp_mst_register_fixed_connector(struct drm_connector *connector)
 {
 	struct sde_connector *c_conn = to_sde_connector(connector);
 	struct dp_display *dp_display = c_conn->display;
 	struct dp_mst_private *dp_mst = dp_display->dp_mst_prv_info;
 	int i;
+	struct drm_dp_mst_port *mst_port = NULL;
 
 	DP_MST_DEBUG("enter\n");
+
+	/*
+	 * Check if the port exists i.e. is not NULL,
+	 * otherwise cannot get edid if the port is not set.
+	 */
+	if (!c_conn->mst_port)
+		return -EINVAL;
+
+	mst_port = c_conn->mst_port;
+
+	/* Check if the port aux ddc line is enabled */
+	if (!mst_port->aux.ddc.algo || !mst_port->aux.ddc.algo_data)
+		return -EINVAL;
 
 	/* skip connector registered for fixed topology ports */
 	for (i = 0; i < MAX_DP_MST_DRM_BRIDGES; i++) {
@@ -2189,11 +2205,13 @@ static void dp_mst_register_fixed_connector(struct drm_connector *connector)
 			if (connector->state->crtc)
 				sde_connector_helper_mode_change_commit(
 						connector);
-			return;
+			return 0;
 		}
 	}
 
 	dp_mst_register_connector(connector);
+
+	return 0;
 }
 
 static void dp_mst_destroy_fixed_connector(struct drm_connector *connector)
