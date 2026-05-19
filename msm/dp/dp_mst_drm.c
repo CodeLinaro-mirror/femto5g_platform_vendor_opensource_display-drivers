@@ -2397,6 +2397,8 @@ static int dp_mst_display_set_mgr_state(void *dp_display, bool state)
 	dp_mst_clear_edid_cache(dp);
 	mst->mst_fw_cbs = &drm_dp_mst_fw_helper_ops;
 
+	if (state && dp->force_connect_mode)
+		mst->mst_mgr.suppress_hotplug_event = true;
 	rc = mst->mst_fw_cbs->topology_mgr_set_mst(&mst->mst_mgr, state);
 	if (rc < 0) {
 		DP_ERR("failed to set topology mgr state to %d. rc %d\n",
