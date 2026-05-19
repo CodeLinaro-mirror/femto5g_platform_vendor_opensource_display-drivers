@@ -127,6 +127,7 @@ int dp_display_get_displays(void **displays, int count);
 int dp_display_get_num_of_streams(void);
 int dp_display_mmrm_callback(struct mmrm_client_notifier_data *notifier_data);
 int dp_display_force_connect_init(void *dp_display);
+void dp_display_flush_mst_probe(void *dp_display);
 #else
 static inline int dp_display_get_num_of_displays(void)
 {
@@ -152,6 +153,9 @@ static inline int dp_display_mmrm_callback(struct mmrm_client_notifier_data *not
 static inline int dp_display_force_connect_init(void *dp_display)
 {
 	return 0;
+}
+static inline void dp_display_flush_mst_probe(void *dp_display)
+{
 }
 #endif /* CONFIG_DRM_MSM_DP */
 #endif /* _DP_DISPLAY_H_ */
