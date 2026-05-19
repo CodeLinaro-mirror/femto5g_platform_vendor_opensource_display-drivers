@@ -2632,3 +2632,17 @@ void dp_mst_flush_work(struct dp_display *dp_display)
 	SDE_ATRACE_END("dp_mst_flush_work");
 }
 
+void dp_mst_flush_probe_work(void *dp_display)
+{
+	struct dp_display *dp = dp_display;
+	struct dp_mst_private *mst;
+
+	if (!dp || !dp->dp_mst_prv_info)
+		return;
+
+	mst = dp->dp_mst_prv_info;
+	if (!mst->mst_initialized)
+		return;
+
+	flush_work(&mst->mst_mgr.work);
+}

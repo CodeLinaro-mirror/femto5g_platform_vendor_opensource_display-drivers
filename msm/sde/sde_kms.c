@@ -2168,6 +2168,7 @@ static int _sde_kms_setup_displays(struct drm_device *dev,
 		}
 
 		dp_display_force_connect_init(display);
+		dp_display_flush_mst_probe(display);
 	}
 
 	return 0;

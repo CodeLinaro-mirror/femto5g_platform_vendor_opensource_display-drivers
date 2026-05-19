@@ -4290,6 +4290,11 @@ int dp_display_force_connect_init(void *dp_display)
 	return dp->after_init(dp);
 }
 
+void dp_display_flush_mst_probe(void *dp_display)
+{
+	dp_mst_flush_probe_work(dp_display);
+}
+
 static void dp_display_set_mst_state(void *dp_display,
 		enum dp_drv_state mst_state)
 {
