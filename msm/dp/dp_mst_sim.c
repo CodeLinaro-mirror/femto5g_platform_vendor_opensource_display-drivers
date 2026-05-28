@@ -871,17 +871,29 @@ static int dp_sim_parse_dpcd(struct dp_sim_device *sim_dev)
 	const __be32 *arr;
 	int rc;
 
+	rc = of_property_read_u32(node, "qcom,dpcd-ver", &val);
+	if (!rc) {
+		DP_INFO("DP_DPCD_REV = 0x%x\n", val);
+		sim_dev->dpcd_reg[DP_DPCD_REV] = val;
+	}
+
 	rc = of_property_read_u32(node, "qcom,dpcd-max-rate", &val);
-	if (!rc)
+	if (!rc) {
+		DP_INFO("DP_MAX_LINK_RATE = 0x%x\n", val);
 		sim_dev->dpcd_reg[DP_MAX_LINK_RATE] = val;
+	}
 
 	rc = of_property_read_u32(node, "qcom,dpcd-max-lane", &val);
-	if (!rc)
+	if (!rc) {
+		DP_INFO("DP_MAX_LANE_COUNT = 0x%x\n", val);
 		sim_dev->dpcd_reg[DP_MAX_LANE_COUNT] = val;
+	}
 
 	rc = of_property_read_u32(node, "qcom,dpcd-mst", &val);
-	if (!rc)
+	if (!rc) {
+		DP_INFO("DP_MSTM_CAP = 0x%x\n", val);
 		sim_dev->dpcd_reg[DP_MSTM_CAP] = val;
+	}
 
 	arr = of_get_property(node, "qcom,dpcd-regs", &val);
 	if (arr) {
