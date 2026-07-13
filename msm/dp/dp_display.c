@@ -4263,6 +4263,13 @@ static int dp_pm_prepare(struct device *dev)
 	struct dp_display_private *dp = container_of(g_dp_display,
 			struct dp_display_private, dp_display);
 
+	/* Symmetric guard with dp_pm_complete; see comment there. */
+	if (dp_display_state_is(DP_STATE_SRC_PWRDN)) {
+		DP_INFO("skip pm_prepare: src_pwrdn set\n");
+		dp_display_state_add(DP_STATE_SUSPENDED);
+		return 0;
+	}
+
 	SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_ENTRY);
 	SDE_ATRACE_BEGIN("dp_pm_prepare");
 	mutex_lock(&dp->session_lock);
@@ -4316,6 +4323,18 @@ static void dp_pm_complete(struct device *dev)
 	struct dp_display_private *dp = container_of(g_dp_display,
 			struct dp_display_private, dp_display);
 	bool flush_connect_work = false;
+
+	/*
+	 * After dp_display_unprepare gates the DP core clock, walking the
+	 * force_connect PM path can touch DP registers (HPD state machine
+	 * re-init via sim_mode/host_init) and cause a NoC unclocked-register
+	 * error during shutdown-tail s2idle.
+	 */
+	if (dp_display_state_is(DP_STATE_SRC_PWRDN)) {
+		DP_INFO("skip pm_complete: src_pwrdn set\n");
+		dp_display_state_remove(DP_STATE_SUSPENDED);
+		return;
+	}
 
 	SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_ENTRY);
 	SDE_ATRACE_BEGIN("dp_pm_complete");
