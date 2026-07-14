@@ -1026,6 +1026,12 @@ static void dp_display_send_force_connect_event(struct dp_display_private *dp)
 	envp[4] = NULL;
 	DP_INFO("[%s]:[%s] [%s] [%s]\n", name, envp[1], envp[2], envp[3]);
 
+	dp->dp_display.link_ready = (dp->aux->state & DP_STATE_TRAIN_1_SUCCEEDED) &&
+				    (dp->aux->state & DP_STATE_TRAIN_2_SUCCEEDED);
+	dp->dp_display.stream_on = !!(dp->aux->state & DP_STATE_CTRL_POWERED_ON);
+	if (dp_sim_get_sim_mode(dp->aux_bridge, &dp->dp_display.sim_mode))
+		dp->dp_display.sim_mode = 0;
+
 	kobject_uevent_env(&dev->primary->kdev->kobj, KOBJ_CHANGE, envp);
 }
 
