@@ -1014,6 +1014,12 @@ static void dp_display_send_force_connect_event(struct dp_display_private *dp)
 
 	snprintf(name, HPD_STRING_SIZE, "name=%s", connector->name);
 
+	if (dp_display_state_is(DP_STATE_SUSPENDED)) {
+		DP_INFO("[%s]: skip force connect uevent during suspend\n",
+				name);
+		return;
+	}
+
 	envp[0] = name;
 	envp[1] = dp->hpd->hpd_high ? "sink=connected" : "sink=disconnected";
 	if ((dp->aux->state & DP_STATE_TRAIN_1_SUCCEEDED) &&
