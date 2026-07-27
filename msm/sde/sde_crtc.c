@@ -413,12 +413,17 @@ static void _sde_crtc_check_loopback_pstates(struct drm_crtc_state *crtc_state)
 	 */
 	drm_atomic_crtc_state_for_each_plane(plane, crtc_state) {
 #if (KERNEL_VERSION(6, 19, 0) <= LINUX_VERSION_CODE)
-		plane_state = drm_atomic_get_old_plane_state(
+		plane_state = drm_atomic_get_new_plane_state(
 				crtc_state->state, plane);
 #else
 		plane_state = drm_atomic_get_existing_plane_state(
 				crtc_state->state, plane);
 #endif
+		if (!plane_state) {
+			plane_state = plane->state;
+			SDE_EVT32(DRMID(plane), crtc_state->plane_mask,
+				plane_state, SDE_EVTLOG_FUNC_CASE1);
+		}
 
 		if (!plane_state)
 			continue;
@@ -3344,6 +3349,10 @@ static void _sde_crtc_dest_scaler_setup(struct drm_crtc *crtc)
 			hw_ctl = sde_crtc->mixers[lm_idx].hw_ctl;
 			hw_ds  = sde_crtc->mixers[lm_idx].hw_ds;
 			hw_dspp = sde_crtc->mixers[lm_idx].hw_dspp;
+			if (!hw_dspp) {
+				SDE_ERROR("no dspp assigned for mixer %d\n", lm_idx);
+				continue;
+			}
 
 			hw_ds->ctl = hw_ctl;
 			if (IS_DISP_OP_HFI(disp_op))
@@ -4210,6 +4219,18 @@ void sde_crtc_complete_commit(struct drm_crtc *crtc,
 	sde_kms = _sde_crtc_get_kms(crtc);
 	if (!sde_kms)
 		return;
+
+	if (old_state->active && !crtc->state->active) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&crtc->dev->event_lock, flags);
+		if (!sde_crtc->event && crtc->state->event) {
+			sde_crtc->event = crtc->state->event;
+			crtc->state->event = NULL;
+		}
+		spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
+		sde_crtc_complete_flip(crtc, NULL);
+	}
 
 	for (i = 0; i < MAX_DSI_DISPLAYS; i++) {
 		splash_display = &sde_kms->splash_data.splash_display[i];
@@ -8586,9 +8607,11 @@ static void sde_crtc_install_properties(struct drm_crtc *crtc,
 			ARRAY_SIZE(e_secure_level), 0,
 			CRTC_PROP_SECURITY_LEVEL);
 
-	msm_property_install_enum(&sde_crtc->property_info,
+	if (test_bit(SDE_FEATURE_LSR, catalog->features)) {
+		msm_property_install_enum(&sde_crtc->property_info,
 			"lsr_mode", 0, 0, e_lsr_mode, ARRAY_SIZE(e_lsr_mode),
 			MSM_DISP_LSR_MODE_DISABLED, CRTC_PROP_LSR_MODE);
+	}
 
 	if (test_bit(SDE_SYS_CACHE_DISP, catalog->sde_sys_cache_type_map) ||
 			test_bit(SDE_FEATURE_LSR, catalog->features))
@@ -8720,7 +8743,7 @@ static int _sde_crtc_get_output_fence(struct drm_crtc *crtc,
 	uint64_t lp_val;
 	bool is_vid = false;
 	bool is_wb = false;
-	bool is_doze_mode = false;
+	bool is_doze_suspend = false;
 	int lsr_opmode;
 	struct drm_encoder *encoder;
 	struct sde_hw_ctl *hw_ctl = NULL;
@@ -8741,7 +8764,7 @@ static int _sde_crtc_get_output_fence(struct drm_crtc *crtc,
 		if (is_vid || is_wb)
 			break;
 
-		if (!is_doze_mode && IS_DISP_OP_HFI(disp_op)) {
+		if (!is_doze_suspend && IS_DISP_OP_HFI(disp_op)) {
 			conn = sde_encoder_get_connector(crtc->dev, encoder);
 			if (conn) {
 				new_conn_state = drm_atomic_get_new_connector_state(
@@ -8749,9 +8772,8 @@ static int _sde_crtc_get_output_fence(struct drm_crtc *crtc,
 				if (new_conn_state) {
 					lp_val = sde_connector_get_property(
 						new_conn_state, CONNECTOR_PROP_LP);
-					if (lp_val == SDE_MODE_DPMS_LP1 ||
-					    lp_val == SDE_MODE_DPMS_LP2)
-						is_doze_mode = true;
+					if (lp_val == SDE_MODE_DPMS_LP2)
+						is_doze_suspend = true;
 				}
 			}
 		}
@@ -8784,7 +8806,7 @@ static int _sde_crtc_get_output_fence(struct drm_crtc *crtc,
 	 * can be triggered only after the next frame-update.
 	 */
 	if (is_vid || lsr_opmode == WB_REPRO ||
-				(IS_DISP_OP_HFI(disp_op) && !is_wb && !lsr_opmode && !is_doze_mode))
+			(IS_DISP_OP_HFI(disp_op) && !is_wb && !lsr_opmode && !is_doze_suspend))
 		offset++;
 
 	/*

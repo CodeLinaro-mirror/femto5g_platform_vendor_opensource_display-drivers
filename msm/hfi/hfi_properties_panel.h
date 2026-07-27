@@ -977,6 +977,64 @@
 #define HFI_PROPERTY_PANEL_PHY_TUNING_CONFIG                         0x00040044
 
 /*
+ * HFI_PROPERTY_PANEL_DP_AUX_CFG - Provides optional DP AUX channel configuration values
+ *                                  used to program the AUX PHY settings.
+ *                                  This property is sent to DCP as part of
+ *                                  HFI_COMMAND_PANEL_INIT_GENERIC_CAPS command packet payload.
+ *
+ * @PanelInit - HFI_PROPERTY_PANEL_DP_AUX_CFG
+ *     (u32_key) payload[0]    : HFI_PROPERTY_PANEL_DP_AUX_CFG |
+ *                               (version=0 << 20) | (dsize=(n+1) << 24)
+ *   (u32_value) payload[1]    : n = number of aux config values
+ * (u32_value) payload[2..n+1] : ((u8)aux_offset << 16 | (u8)dp_aux_cfg_data)
+ *                               where aux_offset is the normalized AUX config
+ *                               register index ranging from 0 to n-1 instead of
+ *                               the raw register offset.
+ */
+#define HFI_PROPERTY_PANEL_DP_AUX_CFG                                0x00040045
+
+/*
+ * HFI_PROPERTY_PANEL_DP_VOLTAGESWING_PREEMPHASIS - Provides optional DP PHY voltage swing and
+ *                                  pre-emphasis configuration values for RBR/HBR and
+ *                                  HBR2/HBR3 link rates.
+ *                                  This property is sent to DCP as part of
+ *                                  HFI_COMMAND_PANEL_INIT_GENERIC_CAPS command packet payload.
+ *
+ * @PanelInit - HFI_PROPERTY_PANEL_DP_VOLTAGESWING_PREEMPHASIS
+ *   (u32_key) payload[0]           : HFI_PROPERTY_PANEL_DP_VOLTAGESWING_PREEMPHASIS |
+ *                                    (version=0 << 20) | (dsize=18 << 24)
+ *   (u32_value) payload[1]         : bw_code
+ *   (u32_value) payload[2]         : Number of voltage_swing/preemphasis pairs (n)
+ *   (u32_value) payload[3..n+2]    : (voltage_swing[k] << 16 | preemphasis[k])
+ */
+#define HFI_PROPERTY_PANEL_DP_VOLTAGESWING_PREEMPHASIS               0x00040046
+
+/*
+ * HFI_PROPERTY_PANEL_MAX_LINK_RATE - Provides optional maximum link clock rate in KHz supported
+ *                                    by the display. This property is sent to DCP as part of
+ *                                    HFI_COMMAND_PANEL_INIT_GENERIC_CAPS command packet payload.
+ *
+ * @PanelInit - HFI_PROPERTY_PANEL_MAX_LINK_RATE
+ *     (u32_key) payload[0]       : HFI_PROPERTY_PANEL_MAX_LINK_RATE |
+ *                                  (version=0 << 20) | (dsize=1 << 24)
+ *   (u32_value) payload[1]       : max_link_rate
+ */
+#define HFI_PROPERTY_PANEL_MAX_LINK_RATE                             0x00040047
+
+/*
+ * HFI_PROPERTY_PANEL_MAX_LANE_COUNT - Provides optional maximum number of lanes supported
+ *                                     by the display. This property is sent to DCP as part of
+ *                                     HFI_COMMAND_PANEL_INIT_GENERIC_CAPS command packet
+ *                                     payload.
+ *
+ * @PanelInit - HFI_PROPERTY_PANEL_MAX_LANE_COUNT
+ *     (u32_key) payload[0]       : HFI_PROPERTY_PANEL_MAX_LANE_COUNT |
+ *                                  (version=0 << 20) | (dsize=1 << 24)
+ *   (u32_value) payload[1]       : max_lane_count
+ */
+#define HFI_PROPERTY_PANEL_MAX_LANE_COUNT                            0x00040048
+
+/*
  * All panel property IDs end here
  */
 #define HFI_PROPERTY_PANEL_END                                       0x0004FFFF

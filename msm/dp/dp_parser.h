@@ -290,6 +290,7 @@ struct dp_parser {
 	struct dp_aux_cfg aux_cfg[AUX_CFG_LEN];
 	u32 max_pclk_khz;
 	u32 max_lclk_khz;
+	u32 max_lane_count;
 	struct dp_hw_cfg hw_cfg;
 	bool has_mst;
 	bool has_mst_sideband;
@@ -354,6 +355,58 @@ enum dp_mainlink_lane_num {
  * can be parsed using this module.
  */
 struct dp_parser *dp_parser_get(struct platform_device *pdev);
+
+/**
+ * dp_parser_aux() - parses the DP PHY AUX configuration from device tree
+ *
+ * @parser: pointer to the parser's data.
+ * return: 0 on success, negative error code on failure.
+ *
+ * This function reads the PHY AUX config register offsets and their
+ * corresponding LUT values from the device tree and populates the
+ * aux_cfg array in the dp_parser structure.
+ */
+int dp_parser_aux(struct dp_parser *parser);
+
+/**
+ * dp_parser_link_training_params() - parses voltage swing and pre-emphasis
+ *                                    tables from device tree
+ *
+ * @parser: pointer to the parser's data.
+ *
+ * This function reads the per-rate voltage swing and pre-emphasis LUT values
+ * (HBR/RBR and HBR2/HBR3) from the device tree and populates the
+ * swing_hbr_rbr, pre_emp_hbr_rbr, swing_hbr2_3 and pre_emp_hbr2_3 arrays
+ * in the dp_parser structure. Falls back to default values when the device
+ * tree properties are absent.
+ */
+void dp_parser_link_training_params(struct dp_parser *parser);
+
+/**
+ * dp_parser_max_link_rate() - get the DP's max link rate from the device tree
+ *
+ * @parser: platform supported maximum link clock for the client
+ * return: void; unsuccessfully parsing max-lclk-frequency-khz
+ * sets the parser->max_lclk_khz to 0 preventing the HFI property
+ * from being sent.
+ *
+ * This function provides client capability to parse the device tree and
+ * set the max_link_rate supported by the platform in the parser data structure.
+ */
+void dp_parser_max_link_rate(struct dp_parser *parser);
+
+/**
+ * dp_parser_max_lane_count() - get the DP's max lane count from the device tree
+ *
+ * @parser: platform supported maximum numer of lanes for the client
+ * return: void; unsuccessfully parsing max-lane-count sets the
+ * parser->max_lane_count to 0 preventing the HFI property
+ * from being sent.
+ *
+ * This function provides client capability to parse the device tree and
+ * set the max_lane_count supported by the platform in the parser data structure.
+ */
+void dp_parser_max_lane_count(struct dp_parser *parser);
 
 /**
  * dp_parser_put() - cleans the dp_parser module

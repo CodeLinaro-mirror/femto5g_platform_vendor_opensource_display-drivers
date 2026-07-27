@@ -96,7 +96,7 @@ static void dp_parser_phy_aux_cfg_reset(struct dp_parser *parser)
 		parser->aux_cfg[i] = (const struct dp_aux_cfg){ 0 };
 }
 
-static int dp_parser_aux(struct dp_parser *parser)
+int dp_parser_aux(struct dp_parser *parser)
 {
 	struct device_node *of_node = parser->pdev->dev.of_node;
 	int len = 0, i = 0, j = 0, config_count = 0;
@@ -139,6 +139,32 @@ static int dp_parser_aux(struct dp_parser *parser)
 error:
 	dp_parser_phy_aux_cfg_reset(parser);
 	return -EINVAL;
+}
+
+void dp_parser_max_link_rate(struct dp_parser *parser)
+{
+	int rc = 0;
+	struct device_node *of_node = parser->pdev->dev.of_node;
+
+	rc = of_property_read_u32(of_node,
+		"qcom,max-lclk-frequency-khz", &parser->max_lclk_khz);
+	if (rc)
+		/* unable to parse device tree max-link-rate, HFI Prop will not be sent*/
+		parser->max_lclk_khz = 0;
+	return;
+}
+
+void dp_parser_max_lane_count(struct dp_parser *parser)
+{
+	int rc = 0;
+	struct device_node *of_node = parser->pdev->dev.of_node;
+
+	rc = of_property_read_u32(of_node,
+		"qcom,max-lane-count", &parser->max_lane_count);
+	if (rc)
+		/* unable to parse device tree max-link-rate, HFI Prop will not be sent*/
+		parser->max_lane_count = 0;
+	return;
 }
 
 static int dp_parser_misc(struct dp_parser *parser)
@@ -903,7 +929,7 @@ static void dp_parser_clear_link_training_params(struct dp_parser *dp_parser)
 	dp_parser->valid_lt_params = false;
 }
 
-static void dp_parser_link_training_params(struct dp_parser *parser)
+void dp_parser_link_training_params(struct dp_parser *parser)
 {
 	struct device *dev = &parser->pdev->dev;
 	int ret = 0;
