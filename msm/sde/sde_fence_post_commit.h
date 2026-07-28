@@ -114,6 +114,8 @@ int sde_post_commit_fence_ctx_init(
 		const char *name,
 		unsigned int *done_count);
 
+void sde_post_commit_fence_ctx_deinit(struct sde_post_commit_fence_context *ctx);
+
 /**
  * sde_post_commit_fence_update - update the sub-fence data
  * of post-commit fence. This function should be called when
@@ -155,6 +157,12 @@ int sde_post_commit_fence_ctx_init(
 		unsigned int *done_count)
 {
 	return 0;
+}
+
+static inline
+void sde_post_commit_fence_ctx_deinit(struct sde_post_commit_fence_context *ctx)
+{
+	return;
 }
 
 static inline
