@@ -90,6 +90,7 @@ int sde_fence_helper_init(
 		const struct sde_generic_fence_ops *ops,
 		unsigned int val)
 {
+	unsigned long flags;
 
 	if (!ctx || !generic_fence) {
 		pr_err("%s: invalid args\n", __func__);
@@ -109,9 +110,9 @@ int sde_fence_helper_init(
 	dma_fence_init(&generic_fence->base, &sde_fence_dma_fence_ops,
 			&ctx->lock, ctx->context, val);
 
-	spin_lock(&ctx->list_lock);
+	spin_lock_irqsave(&ctx->list_lock, flags);
 	list_add_tail(&generic_fence->fence_list, &ctx->fence_list_head);
-	spin_unlock(&ctx->list_lock);
+	spin_unlock_irqrestore(&ctx->list_lock, flags);
 
 	return 0;
 }
@@ -123,14 +124,15 @@ void sde_fence_helper_signal(
 	struct sde_generic_fence *f, *next;
 	bool is_signaled = false;
 	unsigned long flags;
+	unsigned long list_flags;
 
 	if (!ctx)
 		return;
 
-	spin_lock(&ctx->list_lock);
+	spin_lock_irqsave(&ctx->list_lock, list_flags);
 	if (list_empty(&ctx->fence_list_head)) {
 		pr_debug("nothing to trigger!\n");
-		spin_unlock(&ctx->list_lock);
+		spin_unlock_irqrestore(&ctx->list_lock, list_flags);
 		return;
 	}
 
@@ -144,7 +146,7 @@ void sde_fence_helper_signal(
 			dma_fence_put(&f->base);
 		}
 	}
-	spin_unlock(&ctx->list_lock);
+	spin_unlock_irqrestore(&ctx->list_lock, list_flags);
 }
 EXPORT_SYMBOL_GPL(sde_fence_helper_signal);
 

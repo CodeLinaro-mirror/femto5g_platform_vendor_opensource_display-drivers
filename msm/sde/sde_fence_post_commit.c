@@ -34,7 +34,7 @@ static void sde_post_commit_fence_release(struct dma_fence *fence)
 	ctx = post_commit_fence->ctx;
 
 	for (i = 0; i < SDE_SUB_FENCE_MAX; i++) {
-		if (!(post_commit_fence->sub_fence_mask | BIT(i)))
+		if (!(post_commit_fence->sub_fence_mask & BIT(i)))
 			continue;
 
 		if (!ctx->sub_fence_ctx[i]
@@ -110,6 +110,9 @@ void sde_post_commit_fence_create(
 	if (!post_commit_fence)
 		return;
 
+	post_commit_fence->ctx = ctx;
+	post_commit_fence->sub_fence_mask = post_commit_fence_mask;
+
 	ret = sde_fence_helper_init(&ctx->base,
 			&post_commit_fence->base, &fence_ops, val);
 	if (ret) {
@@ -117,9 +120,6 @@ void sde_post_commit_fence_create(
 		kfree(post_commit_fence);
 		return;
 	}
-
-	post_commit_fence->ctx = ctx;
-	post_commit_fence->sub_fence_mask = post_commit_fence_mask;
 
 	for (i = 0; i < SDE_SUB_FENCE_MAX; i++) {
 		if (!(post_commit_fence->sub_fence_mask & BIT(i)))
@@ -303,7 +303,7 @@ void sde_post_commit_signal_sub_fence(
 	spin_lock_irqsave(&ctx->lock, flags);
 	post_commit_fence = sde_post_commit_get_current_locked(ctx);
 	if (!post_commit_fence
-		|| !(post_commit_fence->sub_fence_mask | BIT(type))) {
+		|| !(post_commit_fence->sub_fence_mask & BIT(type))) {
 		spin_unlock_irqrestore(&ctx->lock, flags);
 		return;
 	}
