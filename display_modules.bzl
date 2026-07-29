@@ -163,6 +163,9 @@ module_entry(
             "msm/shd_hw.c",
             "msm/phys_shd_vid.c",
          ],
+         "CONFIG_DRM_SDE_SHP": [
+            "msm/shp_drm.c",
+         ],
          "CONFIG_MSM_SDE_ROTATOR":{
             True: [
                "rotator/sde_rotator_dev.c",
