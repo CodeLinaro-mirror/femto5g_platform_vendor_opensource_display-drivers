@@ -74,6 +74,29 @@ int sde_post_commit_fence_ctx_init(
 }
 EXPORT_SYMBOL_GPL(sde_post_commit_fence_ctx_init);
 
+void sde_post_commit_fence_ctx_deinit(struct sde_post_commit_fence_context *ctx)
+{
+	struct sde_generic_fence *f, *next;
+	unsigned long flags;
+
+	if (!ctx)
+		return;
+
+	/* drain any fences still queued on the timeline before the
+	 * embedding sde_crtc is freed, otherwise a late vblank IRQ can
+	 * signal/release a fence whose ctx points at freed memory.
+	 */
+	spin_lock_irqsave(&ctx->base.list_lock, flags);
+	list_for_each_entry_safe(f, next, &ctx->base.fence_list_head, fence_list) {
+		list_del_init(&f->fence_list);
+		dma_fence_set_error(&f->base, -ENODEV);  /* notify userspace the device has gone */
+		dma_fence_signal(&f->base);
+		dma_fence_put(&f->base);
+	}
+	spin_unlock_irqrestore(&ctx->base.list_lock, flags);
+}
+EXPORT_SYMBOL_GPL(sde_post_commit_fence_ctx_deinit);
+
 int sde_post_commit_add_sub_fence_ctx(
 		struct sde_post_commit_fence_context *ctx,
 		struct sde_sub_fence_context *sub_fence_ctx)
