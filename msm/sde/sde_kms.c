@@ -1952,6 +1952,8 @@ static int _sde_kms_setup_displays(struct drm_device *dev,
 		.set_allowed_mode_switch = NULL,
 		.set_dyn_bit_clk = NULL,
 		.update_transfer_time = NULL,
+		.late_register = dp_connector_late_register,
+		.early_unregister = dp_connector_early_unregister,
 	};
 	struct msm_display_info info;
 	struct drm_encoder *encoder;

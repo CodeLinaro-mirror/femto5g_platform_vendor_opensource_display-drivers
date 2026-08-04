@@ -799,3 +799,82 @@ int dp_connector_install_properties(void *display, struct drm_connector *conn)
 
 	return 0;
 }
+
+static ssize_t link_ready_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct drm_connector *connector = dev_get_drvdata(dev);
+	struct sde_connector *sde_conn;
+	struct dp_display *dp_display;
+
+	if (!connector)
+		return -ENODEV;
+
+	sde_conn = to_sde_connector(connector);
+	dp_display = sde_conn->display;
+
+	return sysfs_emit(buf, "%d\n", dp_display->link_ready ? 1 : 0);
+}
+
+static DEVICE_ATTR_RO(link_ready);
+
+static ssize_t stream_on_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct drm_connector *connector = dev_get_drvdata(dev);
+	struct sde_connector *sde_conn;
+	struct dp_display *dp_display;
+
+	if (!connector)
+		return -ENODEV;
+
+	sde_conn = to_sde_connector(connector);
+	dp_display = sde_conn->display;
+
+	return sysfs_emit(buf, "%d\n", dp_display->stream_on ? 1 : 0);
+}
+
+static DEVICE_ATTR_RO(stream_on);
+
+static ssize_t sim_mode_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct drm_connector *connector = dev_get_drvdata(dev);
+	struct sde_connector *sde_conn;
+	struct dp_display *dp_display;
+
+	if (!connector)
+		return -ENODEV;
+
+	sde_conn = to_sde_connector(connector);
+	dp_display = sde_conn->display;
+
+	return sysfs_emit(buf, "%u\n", dp_display->sim_mode);
+}
+
+static DEVICE_ATTR_RO(sim_mode);
+
+static struct attribute *dp_link_attrs[] = {
+	&dev_attr_link_ready.attr,
+	&dev_attr_stream_on.attr,
+	&dev_attr_sim_mode.attr,
+	NULL,
+};
+
+static const struct attribute_group dp_link_attr_group = {
+	.attrs = dp_link_attrs,
+};
+
+void dp_connector_late_register(struct drm_connector *connector)
+{
+	int rc;
+
+	rc = sysfs_create_group(&connector->kdev->kobj, &dp_link_attr_group);
+	if (rc)
+		DP_ERR("failed to create dp link sysfs: %d\n", rc);
+}
+
+void dp_connector_early_unregister(struct drm_connector *connector)
+{
+	sysfs_remove_group(&connector->kdev->kobj, &dp_link_attr_group);
+}

@@ -182,6 +182,18 @@ int dp_connector_install_properties(void *display,
 		struct drm_connector *conn);
 
 /**
+ * dp_connector_late_register - create sysfs nodes for DP connector
+ * @connector: Pointer to drm connector structure
+ */
+void dp_connector_late_register(struct drm_connector *connector);
+
+/**
+ * dp_connector_early_unregister - remove sysfs nodes for DP connector
+ * @connector: Pointer to drm connector structure
+ */
+void dp_connector_early_unregister(struct drm_connector *connector);
+
+/**
  * init_failsafe_mode - add failsafe edid mode
  * @dp_mode: Pointer to mode
  */
@@ -288,6 +300,15 @@ static int dp_connector_install_properties(void *display,
 {
 	return 0;
 }
+
+static inline void dp_connector_late_register(struct drm_connector *connector)
+{
+}
+
+static inline void dp_connector_early_unregister(struct drm_connector *connector)
+{
+}
+
 #endif /* CONFIG_DRM_MSM_DP */
 
 #endif /* _DP_DRM_H_ */
