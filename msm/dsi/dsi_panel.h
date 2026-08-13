@@ -329,6 +329,7 @@ enum AreaModeValid {
 };
 
 struct dsi_panel;
+struct mtd_info;
 
 struct dsi_panel_ops {
 	int (*pinctrl_init)(struct dsi_panel *panel);
@@ -387,6 +388,11 @@ struct dsi_panel {
 	bool allow_phy_power_off;
 	bool reset_gpio_always_on;
 	bool privacy_feature_enabled;
+
+	bool calibration_enabled;
+	struct mtd_info *calibration_mtd_left;
+	struct mtd_info *calibration_mtd_right;
+
 	atomic_t esd_recovery_pending;
 	atomic_t ssr_in_progress;
 
@@ -592,6 +598,8 @@ int dsi_panel_parse_freq_step_table(struct dsi_display_mode *mode,
 int dsi_panel_power_on(struct dsi_panel *panel, bool is_cont_splash);
 
 int dsi_panel_power_off(struct dsi_panel *panel);
+
+int dsi_panel_set_backlight_en_gpio(struct dsi_panel *panel, bool enable);
 
 int dsi_panel_pinctrl_toggle_te_function(struct dsi_panel *panel);
 

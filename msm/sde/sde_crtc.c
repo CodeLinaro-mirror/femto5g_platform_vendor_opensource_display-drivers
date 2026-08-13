@@ -442,6 +442,47 @@ static void _sde_crtc_check_loopback_pstates(struct drm_crtc_state *crtc_state)
 	}
 }
 
+static int _sde_crtc_check_modeset_dnsc_blur(struct drm_crtc *crtc,
+	struct drm_crtc_state *crtc_state)
+{
+	struct sde_crtc_state *cstate = to_sde_crtc_state(crtc_state);
+	struct msm_display_mode *msm_mode;
+	struct drm_connector *conn;
+	struct drm_connector_state *conn_state;
+	struct sde_connector_state *sde_conn_state;
+	int i;
+
+	if (!cstate->dnsc_res_changed)
+		return 0;
+
+	for (i = 0; i < cstate->num_connectors; i++) {
+		conn = cstate->connectors[i];
+		conn_state = drm_atomic_get_new_connector_state(crtc_state->state, conn);
+		sde_conn_state = to_sde_connector_state(conn_state);
+		msm_mode = &sde_conn_state->msm_mode;
+
+		/* Downscaler blur block can be enabled independently incase of
+		 * CWB Demura client request. It need not be coupled with CWB
+		 * enablement request. Dnsc blur modeset flag is added for
+		 * reservation of dnsc blur hw.
+		 */
+		if (msm_is_mode_seamless(msm_mode) ||
+			msm_is_mode_seamless_vrr(msm_mode) ||
+			msm_is_mode_seamless_emsync_fps_switch(msm_mode) ||
+			msm_is_mode_seamless_poms(msm_mode) ||
+			msm_is_mode_seamless_dyn_clk(msm_mode)) {
+			SDE_DEBUG("modeset flag already set\n");
+		} else if (!crtc_state->connectors_changed && !msm_mode->private_flags) {
+			msm_mode->private_flags |= MSM_MODE_FLAG_SEAMLESS_DNSC_BLUR;
+			SDE_DEBUG("semaless cwb modeset flag set as dnsc resource requested\n");
+			SDE_EVT32(SDE_EVTLOG_FUNC_CASE1);
+		}
+	}
+
+	cstate->dnsc_res_changed = false;
+	return 0;
+}
+
 static int _sde_crtc_check_loopback_mode(struct drm_crtc *crtc,
 	struct drm_crtc_state *crtc_state)
 {
@@ -3118,12 +3159,18 @@ int sde_crtc_get_secure_transition_ops(struct drm_crtc *crtc,
 	case SDE_DRM_FB_SEC_DIR_TRANS:
 		_sde_drm_fb_sec_dir_trans(smmu_state, secure_level,
 				catalog, old_valid_fb, &ops);
+		if (ops)
+			smmu_state->crtc_id = DRMID(crtc);
 		break;
 
 	case SDE_DRM_FB_SEC:
 	case SDE_DRM_FB_NON_SEC:
-		_sde_drm_fb_transactions(smmu_state, catalog,
+		if (!smmu_state->crtc_id
+				|| (smmu_state->crtc_id == DRMID(crtc))) {
+			_sde_drm_fb_transactions(smmu_state, catalog,
 				old_valid_fb, post_commit, &ops);
+			smmu_state->crtc_id = 0;
+		}
 		break;
 
 	case SDE_DRM_FB_NON_SEC_DIR_TRANS:
@@ -6743,17 +6790,6 @@ static void sde_crtc_handle_power_event(u32 event_type, void *arg)
 		sde_cp_crtc_suspend(crtc);
 		power_on = 0;
 		sde_crtc_event_notify(crtc, DRM_EVENT_SDE_POWER, &power_on, sizeof(u32));
-		/*
-		 * Deregister only after FW signals power-off to avoid a race
-		 * where sde_crtc_disable nulls crtc_power_event_cb while
-		 * hfi_encoder_power_event_callback is still mid-flight.
-		 */
-		if (IS_DISP_OP_HFI(disp_op) && !crtc->state->active) {
-			drm_for_each_encoder_mask(encoder, crtc->dev,
-					crtc->state->encoder_mask)
-				sde_encoder_register_display_power_event_callback(
-						encoder, NULL, NULL);
-		}
 		break;
 	case SDE_POWER_EVENT_MMRM_CALLBACK:
 		sde_crtc_mmrm_cb_notification(crtc);
@@ -6924,8 +6960,11 @@ static void sde_crtc_disable(struct drm_crtc *crtc)
 	drm_for_each_encoder_mask(encoder, crtc->dev, encoder_mask) {
 		sde_encoder_register_frame_event_callback(encoder, NULL, NULL);
 
-		if (IS_DISP_OP_HFI(priv->disp_op))
+		if (IS_DISP_OP_HFI(priv->disp_op)) {
+			sde_encoder_register_display_power_event_callback(encoder, NULL, NULL);
 			sde_encoder_register_panel_dead_event_callback(encoder, false);
+			sde_encoder_register_dcs_cmd_error_event_callback(encoder, false);
+		}
 
 		cstate->rsc_client = NULL;
 		cstate->rsc_update = false;
@@ -7206,8 +7245,10 @@ static void sde_crtc_enable(struct drm_crtc *crtc,
 			sde_encoder_register_display_power_event_callback(encoder,
 					sde_crtc_power_event_cb, crtc);
 
-		if (IS_DISP_OP_HFI(priv->disp_op))
+		if (IS_DISP_OP_HFI(priv->disp_op)) {
 			sde_encoder_register_panel_dead_event_callback(encoder, true);
+			sde_encoder_register_dcs_cmd_error_event_callback(encoder, true);
+		}
 
 		sde_crtc_static_img_control(crtc, CACHE_STATE_NORMAL,
 				sde_encoder_check_curr_mode(encoder, MSM_DISPLAY_VIDEO_MODE));
@@ -8006,6 +8047,13 @@ static int _sde_crtc_atomic_check(struct drm_crtc *crtc,
 	rc = _sde_crtc_check_loopback_mode(crtc, state);
 	if (rc) {
 		SDE_ERROR("crtc%d loopback validation failed rc%d\n",
+			crtc->base.id, rc);
+		goto end;
+	}
+
+	rc = _sde_crtc_check_modeset_dnsc_blur(crtc, state);
+	if (rc) {
+		SDE_ERROR("crtc%d check modeset dnsc blur failed rc%d\n",
 			crtc->base.id, rc);
 		goto end;
 	}

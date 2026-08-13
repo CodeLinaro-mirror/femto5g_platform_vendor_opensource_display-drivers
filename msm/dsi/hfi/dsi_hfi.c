@@ -327,18 +327,32 @@ int dsi_hfi_misr_read(struct dsi_display *display)
 
 #endif /* CONFIG_DEBUG_FS */
 
-void dsi_hfi_prop_handler(u32 hfi_uid, u32 prop, void *payload, u32 size,
+void dsi_hfi_prop_handler(struct hfi_packet_info *packet_info,
 			  struct hfi_prop_listener *listener)
 {
 	struct dsi_display_hfi *display_hfi;
 	struct dsi_display *display;
 	u32 dsi_display_obj_id;
+	u32 hfi_uid;
+	u32 prop;
+	void *payload;
+	u32 size;
 	int rc = 0;
+
+	if (!packet_info) {
+		DSI_ERR("invalid packet_info\n");
+		return;
+	}
 
 	if (!listener) {
 		DSI_ERR("invalid listener\n");
 		return;
 	}
+
+	hfi_uid = packet_info->id;
+	prop = packet_info->cmd;
+	payload = packet_info->payload_ptr;
+	size = packet_info->payload_size;
 
 	display = container_of(listener, struct dsi_display,
 						hfi_cb_obj);
@@ -1389,6 +1403,10 @@ int dsi_hfi_tx_cmd_set(struct dsi_display *display,
 		tx_local_ptr     += cmd->msg.tx_len;
 		tx_remote_offset += cmd->msg.tx_len;
 	}
+	cmd_desc_set->seq_no = (u32)atomic_inc_return(&display->cmd_seq_no);
+
+	SDE_EVT32(cmd_desc_set->seq_no, cmd_desc_set->size, cmd_desc_set->type,
+			cmd_desc_set->count, cmd_desc_set->state);
 
 	rc = dsi_display_hfi_send_cmd_buf(display, hfi_client,
 			HFI_COMMAND_DISPLAY_TRANSFER_DCS_CMD_SET, display->display_type,
@@ -1495,6 +1513,7 @@ int dsi_hfi_host_transfer_sub(struct mipi_dsi_host *host, struct dsi_cmd_desc *c
 	dsi_cmd_desc->last_command = cmd->last_command;
 	dsi_cmd_desc->post_wait_ms = cmd->post_wait_ms;
 	dsi_cmd_desc->ctrl_flags = cmd->ctrl_flags;
+	dsi_cmd_desc->seq_no = (u32)atomic_inc_return(&display->cmd_seq_no);
 
 	if (non_embedded) {
 		dsi_cmd_desc->tx_buff_addr_lsb = HFI_VAL_L32((u64)display->cmd_buffer_iova_non_embedded);
@@ -1514,6 +1533,11 @@ int dsi_hfi_host_transfer_sub(struct mipi_dsi_host *host, struct dsi_cmd_desc *c
 		dsi_cmd_desc->rx_buff_addr_lsb = HFI_VAL_L32((u64)rx_cmd_buf_map->remote_addr);
 		dsi_cmd_desc->rx_buff_addr_msb = HFI_VAL_H32((u64)rx_cmd_buf_map->remote_addr);
 	}
+
+	SDE_EVT32(dsi_cmd_desc->seq_no, dsi_cmd_desc->size, dsi_cmd_desc->type,
+			dsi_cmd_desc->flags, dsi_cmd_desc->tx_len, dsi_cmd_desc->rx_len,
+			dsi_cmd_desc->ctrl_idx, dsi_cmd_desc->ctrl_flags,
+			dsi_cmd_desc->last_command);
 
 	rc = dsi_display_hfi_send_cmd_buf_with_header_flags(display, hfi_client, hfi_cmd,
 			display->display_type, HFI_PAYLOAD_TYPE_U32_ARRAY, dsi_cmd_desc,

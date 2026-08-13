@@ -12,6 +12,9 @@
 #include <linux/pinctrl/consumer.h>
 #include <linux/pwm.h>
 #include <video/mipi_display.h>
+#if IS_ENABLED(CONFIG_MTD)
+#include <linux/mtd/mtd.h>
+#endif
 
 #include "dsi_panel.h"
 #include "dsi_ctrl_hw.h"
@@ -314,7 +317,7 @@ static int dsi_panel_reset(struct dsi_panel *panel)
 	struct dsi_panel_reset_config *r_config = &panel->reset_config;
 	int i;
 
-	if (!gpio_is_valid(r_config->reset_gpio))
+	if (!gpio_is_valid(r_config->reset_gpio) || panel->skip_pwr)
 		goto skip_reset_gpio;
 
 	if (gpio_is_valid(panel->reset_config.disp_en_gpio)) {
@@ -345,11 +348,10 @@ static int dsi_panel_reset(struct dsi_panel *panel)
 	}
 
 skip_reset_gpio:
-	if (gpio_is_valid(panel->bl_config.en_gpio)) {
-		rc = gpio_direction_output(panel->bl_config.en_gpio, 1);
-		if (rc)
-			DSI_ERR("unable to set dir for bklt gpio rc=%d\n", rc);
-	}
+	rc = dsi_panel_set_backlight_en_gpio(panel, true);
+	if (rc)
+		DSI_ERR("[%s] failed to enable backlight, rc=%d\n",
+			 panel->name, rc);
 
 	if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio)) {
 		bool out = true;
@@ -410,6 +412,23 @@ int dsi_panel_pinctrl_toggle_te_function(struct dsi_panel *panel)
 	pinctrl_select_state(panel->pinctrl.pinctrl, orig_state);
 	if (rc)
 		DSI_ERR("[%s] failed to toggle TE back, rc=%d", panel->name, rc);
+
+	return rc;
+}
+
+int dsi_panel_set_backlight_en_gpio(struct dsi_panel *panel, bool enable)
+{
+	int rc = 0;
+
+	if (!panel)
+		return -EINVAL;
+
+	if (!gpio_is_valid(panel->bl_config.en_gpio))
+		return 0;
+
+	rc = gpio_direction_output(panel->bl_config.en_gpio, enable ? 1 : 0);
+	if (rc)
+		DSI_ERR("failed to set backlight en_gpio %d, rc=%d\n", enable ? 1 : 0, rc);
 
 	return rc;
 }
@@ -484,17 +503,16 @@ int dsi_panel_power_on(struct dsi_panel *panel, bool is_cont_splash)
 		}
 	}
 
-	if (panel->skip_pwr)
-		panel->skip_pwr = false;
-
 	goto exit;
 
 error_disable_gpio:
 	if (gpio_is_valid(panel->reset_config.disp_en_gpio))
 		gpio_set_value(panel->reset_config.disp_en_gpio, 0);
 
-	if (gpio_is_valid(panel->bl_config.en_gpio))
-		gpio_set_value_cansleep(panel->bl_config.en_gpio, 0);
+	rc = dsi_panel_set_backlight_en_gpio(panel, false);
+	if (rc)
+		DSI_ERR("[%s] failed to disable backlight, rc=%d\n",
+			 panel->name, rc);
 
 	(void)dsi_panel_set_pinctrl_state(panel, false, is_cont_splash);
 
@@ -2505,6 +2523,8 @@ const char *cmd_set_prop_map[DSI_CMD_SET_MAX] = {
 	"Privacy layer not parsed from DTSI, generated dynamically",
 	"Brightness not parsed from DTSI, generated dynamically",
 	"qcom,mdss-dsi-custom-on-command",
+	"qcom,mdss-dsi-roi-pre-command",
+	"qcom,mdss-dsi-roi-post-command",
 };
 
 /**
@@ -2566,6 +2586,8 @@ const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
 	"Privacy layer not parsed from DTSI, generated dynamically",
 	"Brightness not parsed from DTSI, generated dynamically",
 	"qcom,mdss-dsi-custom-on-command-state",
+	"qcom,mdss-dsi-roi-pre-command-state",
+	"qcom,mdss-dsi-roi-post-command-state",
 };
 
 /**
@@ -2914,6 +2936,80 @@ error:
 	return rc;
 }
 
+/*
+ * dsi_panel_parse_calibration_mtd - look up the left/right calibration MTD
+ * devices from the panel DT node.
+ */
+#if IS_ENABLED(CONFIG_MTD)
+static int dsi_panel_parse_calibration_mtd(struct dsi_panel *panel)
+{
+	struct device_node *np;
+	struct mtd_info *mtd;
+
+	np = of_parse_phandle(panel->panel_of_node,
+			"qcom,panel-calibration-mtd-left", 0);
+	if (!np) {
+		DSI_DEBUG("[%s] calibration MTD left not defined, skipping\n",
+				panel->name);
+	} else {
+		mtd = of_get_mtd_device_by_node(np);
+		of_node_put(np);
+		if (IS_ERR_OR_NULL(mtd)) {
+			DSI_ERR("[%s] failed to get left calibration MTD device, rc=%ld\n",
+					panel->name, PTR_ERR(mtd));
+			return IS_ERR(mtd) ? PTR_ERR(mtd) : -ENODEV;
+		}
+		panel->calibration_mtd_left = mtd;
+	}
+
+	np = of_parse_phandle(panel->panel_of_node,
+			"qcom,panel-calibration-mtd-right", 0);
+	if (!np) {
+		DSI_DEBUG("[%s] calibration MTD right not defined, skipping\n",
+				panel->name);
+	} else {
+		mtd = of_get_mtd_device_by_node(np);
+		of_node_put(np);
+		if (IS_ERR_OR_NULL(mtd)) {
+			DSI_ERR("[%s] failed to get right calibration MTD device, rc=%ld\n",
+					panel->name, PTR_ERR(mtd));
+			if (panel->calibration_mtd_left) {
+				put_mtd_device(panel->calibration_mtd_left);
+				panel->calibration_mtd_left = NULL;
+			}
+			return IS_ERR(mtd) ? PTR_ERR(mtd) : -ENODEV;
+		}
+		panel->calibration_mtd_right = mtd;
+	}
+
+	return 0;
+}
+#else
+static inline int dsi_panel_parse_calibration_mtd(struct dsi_panel *panel)
+{
+	DSI_WARN("[%s] calibration enabled in DT but MTD support not compiled in, disabling\n",
+			panel->name);
+	panel->calibration_enabled = false;
+	return 0;
+}
+#endif /* CONFIG_MTD */
+
+static int dsi_panel_parse_calibration(struct dsi_panel *panel)
+{
+	struct dsi_parser_utils *utils = &panel->utils;
+
+	panel->calibration_enabled = utils->read_bool(utils->data,
+			"qcom,panel-calibration-enabled");
+
+	DSI_DEBUG("%s: panel calibration %s\n", __func__,
+		(panel->calibration_enabled ? "enabled" : "disabled"));
+
+	if (!panel->calibration_enabled)
+		return 0;
+
+	return dsi_panel_parse_calibration_mtd(panel);
+}
+
 static int dsi_panel_parse_misc_features(struct dsi_panel *panel)
 {
 	struct dsi_parser_utils *utils = &panel->utils;
@@ -2955,6 +3051,13 @@ static int dsi_panel_parse_misc_features(struct dsi_panel *panel)
 
 	DSI_DEBUG("%s: privacy feature %s\n", __func__,
 		(panel->privacy_feature_enabled ? "enabled" : "disabled"));
+
+	rc = dsi_panel_parse_calibration(panel);
+	if (rc) {
+		DSI_ERR("[%s] failed to parse calibration details, rc=%d\n",
+				panel->name, rc);
+		return rc;
+	}
 
 	panel->spr_info.enable = false;
 	panel->spr_info.pack_type = MSM_DISPLAY_SPR_TYPE_MAX;
@@ -4770,6 +4873,18 @@ void dsi_panel_put(struct dsi_panel *panel)
 
 	/* free resources allocated for ESD check */
 	dsi_panel_esd_config_deinit(&panel->esd_config);
+
+#if IS_ENABLED(CONFIG_MTD)
+	/* Release MTD references acquired in dsi_panel_parse_calibration_mtd() */
+	if (panel->calibration_mtd_left) {
+		put_mtd_device(panel->calibration_mtd_left);
+		panel->calibration_mtd_left = NULL;
+	}
+	if (panel->calibration_mtd_right) {
+		put_mtd_device(panel->calibration_mtd_right);
+		panel->calibration_mtd_right = NULL;
+	}
+#endif
 
 	kfree(panel->avr_caps.avr_step_fps_list);
 	kfree(panel);
@@ -7104,7 +7219,7 @@ int dsi_panel_enable(struct dsi_panel *panel)
 		goto error;
 	}
 
-	rc = dsi_panel_i2c_tx_cmd_set(panel, DSI_PANEL_I2C_CMD_SET_ON);
+	rc = dsi_panel_i2c_enable(panel);
 	if (rc) {
 		DSI_ERR("[%s] failed to send i2c on cmds, rc=%d\n",
 			panel->name, rc);
@@ -7175,8 +7290,10 @@ int dsi_panel_pre_disable(struct dsi_panel *panel)
 
 	mutex_lock(&panel->panel_lock);
 
-	if (gpio_is_valid(panel->bl_config.en_gpio))
-		gpio_set_value_cansleep(panel->bl_config.en_gpio, 0);
+	rc = dsi_panel_set_backlight_en_gpio(panel, false);
+	if (rc)
+		DSI_ERR("[%s] failed to disable backlight, rc=%d\n",
+			 panel->name, rc);
 
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_PRE_OFF, false);
 	if (rc) {
@@ -7225,7 +7342,7 @@ int dsi_panel_disable(struct dsi_panel *panel)
 			rc = 0;
 		}
 
-		rc = dsi_panel_i2c_tx_cmd_set(panel, DSI_PANEL_I2C_CMD_SET_OFF);
+		rc = dsi_panel_i2c_disable(panel);
 		if (rc) {
 			pr_warn_ratelimited("[%s] failed to send i2c off cmds, rc=%d\n",
 					panel->name, rc);
