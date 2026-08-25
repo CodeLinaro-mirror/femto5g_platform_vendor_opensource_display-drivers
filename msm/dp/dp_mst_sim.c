@@ -346,9 +346,7 @@ int dp_sim_set_sim_mode(struct dp_aux_bridge *bridge, u32 sim_mode)
 
 	sim_dev = to_dp_sim_dev(bridge);
 
-	mutex_lock(&sim_dev->lock);
 	sim_dev->sim_mode = sim_mode;
-	mutex_unlock(&sim_dev->lock);
 
 	return 0;
 }
@@ -365,15 +363,11 @@ int dp_sim_update_port_num(struct dp_aux_bridge *bridge, u32 port_num)
 	sim_dev = to_dp_sim_dev(bridge);
 	DP_INFO("Update port count from %d to %d\n", sim_dev->port_num, port_num);
 
-	mutex_lock(&sim_dev->lock);
-
 	if (port_num > sim_dev->port_num) {
 		ports = devm_kzalloc(sim_dev->dev,
 				port_num * sizeof(*ports), GFP_KERNEL);
-		if (!ports) {
-			rc = -ENOMEM;
-			goto bail;
-		}
+		if (!ports)
+			return -ENOMEM;
 
 		memcpy(ports, sim_dev->ports,
 				sim_dev->port_num * sizeof(*ports));
@@ -393,12 +387,9 @@ int dp_sim_update_port_num(struct dp_aux_bridge *bridge, u32 port_num)
 	rc = dp_mst_sim_update(sim_dev->bridge.mst_ctx,
 			port_num, sim_dev->ports);
 	if (rc)
-		goto bail;
+		return rc;
 
 	sim_dev->current_port_num = port_num;
-
-bail:
-	mutex_unlock(&sim_dev->lock);
 
 	return rc;
 }
@@ -407,29 +398,20 @@ int dp_sim_update_port_status(struct dp_aux_bridge *bridge,
 		int port, enum drm_connector_status status)
 {
 	struct dp_sim_device *sim_dev;
-	int rc;
 
 	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG))
 		return -EINVAL;
 
 	sim_dev = to_dp_sim_dev(bridge);
 
-	mutex_lock(&sim_dev->lock);
-
-	if (port < 0 || port >= sim_dev->current_port_num) {
-		rc = -EINVAL;
-		goto bail;
-	}
+	if (port < 0 || port >= sim_dev->current_port_num)
+		return -EINVAL;
 
 	sim_dev->ports[port].pdt = (status == connector_status_connected) ?
 			DP_PEER_DEVICE_SST_SINK : DP_PEER_DEVICE_NONE;
 
-	rc = dp_mst_sim_update(sim_dev->bridge.mst_ctx, sim_dev->current_port_num, sim_dev->ports);
-
-bail:
-	mutex_unlock(&sim_dev->lock);
-
-	return rc;
+	return dp_mst_sim_update(sim_dev->bridge.mst_ctx,
+			sim_dev->current_port_num, sim_dev->ports);
 }
 
 int dp_sim_update_port_edid(struct dp_aux_bridge *bridge,
@@ -437,19 +419,14 @@ int dp_sim_update_port_edid(struct dp_aux_bridge *bridge,
 {
 	struct dp_sim_device *sim_dev;
 	struct dp_mst_sim_port *sim_port;
-	int rc;
 
 	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG))
 		return -EINVAL;
 
 	sim_dev = to_dp_sim_dev(bridge);
 
-	mutex_lock(&sim_dev->lock);
-
-	if (port < 0 || port >= sim_dev->current_port_num) {
-		rc = -EINVAL;
-		goto bail;
-	}
+	if (port < 0 || port >= sim_dev->current_port_num)
+		return -EINVAL;
 
 	sim_port = &sim_dev->ports[port];
 
@@ -467,11 +444,8 @@ int dp_sim_update_port_edid(struct dp_aux_bridge *bridge,
 
 	memcpy((u8 *)sim_port->edid, edid, size);
 
-	rc = dp_mst_sim_update(sim_dev->bridge.mst_ctx, sim_dev->current_port_num, sim_dev->ports);
-bail:
-	mutex_unlock(&sim_dev->lock);
-
-	return rc;
+	return dp_mst_sim_update(sim_dev->bridge.mst_ctx,
+			sim_dev->current_port_num, sim_dev->ports);
 }
 
 int dp_sim_write_dpcd_reg(struct dp_aux_bridge *bridge,
@@ -484,10 +458,8 @@ int dp_sim_write_dpcd_reg(struct dp_aux_bridge *bridge,
 		return -EINVAL;
 
 	sim_dev = to_dp_sim_dev(bridge);
-	mutex_lock(&sim_dev->lock);
 	for (i = 0; i < size; i++)
 		dp_sim_write_dpcd(sim_dev, offset + i, dpcd[i]);
-	mutex_unlock(&sim_dev->lock);
 
 	return 0;
 }
@@ -496,17 +468,12 @@ int dp_sim_read_dpcd_reg(struct dp_aux_bridge *bridge,
 		u8 *dpcd, u32 size, u32 offset)
 {
 	struct dp_sim_device *sim_dev;
-	int rc;
 
 	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG))
 		return -EINVAL;
 
 	sim_dev = to_dp_sim_dev(bridge);
-	mutex_lock(&sim_dev->lock);
-	rc = dp_sim_read_dpcd_regs(sim_dev, dpcd, size, offset);
-	mutex_unlock(&sim_dev->lock);
-
-	return rc;
+	return dp_sim_read_dpcd_regs(sim_dev, dpcd, size, offset);
 }
 
 static void dp_sim_update_dtd(struct edid *edid,
@@ -1092,10 +1059,8 @@ static ssize_t dp_sim_debug_write_hpd(struct file *file,
 	if (kstrtoint(buf, 10, &hpd) != 0)
 		goto end;
 
-	mutex_lock(&debug->lock);
 	if (debug->hpd_cb)
 		debug->hpd_cb(debug->host_dev, !!hpd, false);
-	mutex_unlock(&debug->lock);
 
 end:
 	return len;
