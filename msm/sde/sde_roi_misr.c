@@ -600,17 +600,33 @@ void sde_roi_misr_setup(struct drm_crtc *crtc)
 		hw_ctl->ops.update_bitmask(hw_ctl, SDE_HW_FLUSH_DSC,
 				hw_misr->idx, true);
 
-		if (hw_dspp && (hw_dspp->cap->features & BIT(SDE_DSPP_ROI_MISR_BYPASS))) {
-			hw_dspp->ops.setup_roi_misr(hw_dspp,
-					misr_hw_cfg->dspp_roi_mask,
-					misr_hw_cfg->dspp_roi_rect);
+		if (hw_misr->caps->features & BIT(SDE_ROI_MISR_DSPP_BYPASS)) {
+			/*
+			 * The roi bypass sub-block is physically tied to a dspp
+			 * instance (its registers and its per-block flush
+			 * index both live on the dspp side; DSPP_MAX=4 while
+			 * ROI_MISR_MAX=6, so not every MISR has one). Skip
+			 * the whole bypass path -- register write and flush
+			 * marking alike -- when this mixer has no paired
+			 * hw_dspp (e.g. LM_4/LM_5 on this catalog); the MISR
+			 * setup/flush above already ran and still captures
+			 * un-bypassed pixels.
+			 */
+			if (hw_dspp) {
+				hw_misr->ops.setup_roi_misr_bypass(hw_misr,
+						misr_hw_cfg->dspp_roi_mask,
+						misr_hw_cfg->dspp_roi_rect);
 
-			if (hw_ctl->caps->features & BIT(SDE_CTL_UNIFIED_DSPP_FLUSH))
-				hw_ctl->ops.update_bitmask_dspp_subblk(hw_ctl,
-						hw_dspp->idx,SDE_DSPP_ROI_MISR_BYPASS, true);
-			else
-				hw_ctl->ops.update_bitmask_dspp(hw_ctl,
-						hw_dspp->idx, true);
+				if (hw_ctl->caps->features & BIT(SDE_CTL_UNIFIED_DSPP_FLUSH))
+				/*
+				 * set MDP_CTL_i_DSPP_i_FLUSH bit6 register(DSPP_ROI_BYPASS)
+				 * */
+					hw_ctl->ops.update_bitmask_dspp_subblk(hw_ctl,
+							hw_dspp->idx, SDE_DSPP_ROI_MISR_BYPASS, true);
+				else
+					hw_ctl->ops.update_bitmask_dspp(hw_ctl,
+							hw_dspp->idx, true);
+			}
 		}
 
 		dsc_cfg.dsc[dsc_cfg.dsc_count++] = (enum sde_dsc)hw_misr->idx;

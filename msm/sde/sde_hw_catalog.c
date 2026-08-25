@@ -363,6 +363,7 @@ enum {
 enum {
 	ROI_MISR_OFF,
 	ROI_MISR_LEN,
+	ROI_MISR_DSPP_BYPASS,
 	ROI_MISR_ENABLE,
 	ROI_MISR_MISMATCH_IRQ,
 	ROI_MISR_PROP_MAX,
@@ -428,7 +429,6 @@ enum {
 	DSPP_DITHER_PROP,
 	DSPP_HIST_PROP,
 	DSPP_VLUT_PROP,
-	DSPP_ROI_MISR_BYPASS_PROP,
 	DSPP_BLOCKS_PROP_MAX,
 };
 
@@ -828,8 +828,6 @@ static struct sde_prop_type dspp_blocks_prop[] = {
 	{DSPP_DITHER_PROP, "qcom,sde-dspp-dither", false, PROP_TYPE_U32_ARRAY},
 	{DSPP_HIST_PROP, "qcom,sde-dspp-hist", false, PROP_TYPE_U32_ARRAY},
 	{DSPP_VLUT_PROP, "qcom,sde-dspp-vlut", false, PROP_TYPE_U32_ARRAY},
-	{DSPP_ROI_MISR_BYPASS_PROP, "qcom,sde-dspp-roi-misr-bypass", false,
-		PROP_TYPE_U32_ARRAY},
 };
 
 static struct sde_prop_type ad_prop[] = {
@@ -902,6 +900,7 @@ static struct sde_prop_type dsc_prop[] = {
 static struct sde_prop_type roi_misr_prop[] = {
 	{ROI_MISR_OFF, "qcom,sde-roi-misr-off", false, PROP_TYPE_U32_ARRAY},
 	{ROI_MISR_LEN, "qcom,sde-roi-misr-size", false, PROP_TYPE_U32},
+	{ROI_MISR_DSPP_BYPASS, "qcom,sde-dspp-roi-misr-bypass", false, PROP_TYPE_U32},
 	{ROI_MISR_ENABLE, "qcom,sde-has-roi-misr", false, PROP_TYPE_BOOL},
 	{ROI_MISR_MISMATCH_IRQ, "qcom,sde-misr-mismatch-irq", false, PROP_TYPE_BOOL},
 };
@@ -2965,10 +2964,6 @@ static int _sde_dspp_sblks_parse_dt(struct device_node *np,
 
 		_sde_init_dspp_sblk(dspp, &sblk->vlut, SDE_DSPP_VLUT,
 				DSPP_VLUT_PROP, props);
-
-		_sde_init_dspp_sblk(dspp, &sblk->roi_misr,
-				SDE_DSPP_ROI_MISR_BYPASS,
-				DSPP_ROI_MISR_BYPASS_PROP, props);
 	}
 
 	sde_put_dt_props(props);
@@ -3320,6 +3315,12 @@ static int sde_roi_misr_parse_dt(struct device_node *np,
 
 		if (!prop_exists[ROI_MISR_LEN])
 			roi_misr->len = DEFAULT_SDE_HW_BLOCK_LEN;
+
+		if (prop_exists[ROI_MISR_DSPP_BYPASS]) {
+			roi_misr->roi_bypass_off = PROP_VALUE_ACCESS(prop_value,
+					ROI_MISR_DSPP_BYPASS, 0);
+			set_bit(SDE_ROI_MISR_DSPP_BYPASS, &roi_misr->features);
+		}
 
 		_add_to_irq_offset_list(sde_cfg, SDE_INTR_HWBLK_ROI_MISR,
 				roi_misr->id, roi_misr->base);

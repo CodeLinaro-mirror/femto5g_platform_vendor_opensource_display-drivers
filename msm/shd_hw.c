@@ -65,6 +65,19 @@
 #define ROI_POSITION_VAL(x, y)          ((x) | ((y) << 16))
 #define ROI_SIZE_VAL(w, h)              ((w) | ((h) << 16))
 
+/*
+ * DSPP-side ROI MISR bypass sub-block. This is a physically distinct
+ * register block from the standalone ROI_MISR engine above (ROI_MISR_*
+ * macros) -- it does not run any CRC capture itself, it only lets the
+ * DSPP pass ROI regions through untouched (TFO_ONLY_BYPASS) so the
+ * downstream MISR engine captures unmodified pixels.
+ */
+#define DSPP_ROI_MISR_OP_MODE(i)                   (BIT(i) | BIT((i) + 16))
+#define DSPP_ROI_MISR_ROI_CTRL                     (0x10)
+#define DSPP_ROI_MISR_ROI_POSITION(i)               (0x40 + 0x4 * (i))
+#define DSPP_ROI_MISR_ROI_SIZE(i)                   (0x50 + 0x4 * (i))
+#define DSPP_TFO_ONLY_BYPASS_ENABLE                 (1)
+
 static DEFINE_SPINLOCK(hw_ctl_lock);
 
 /**
@@ -552,6 +565,20 @@ static void _sde_shd_setup_roi_misr(struct sde_hw_roi_misr *ctx,
 	hw_roi_misr->misr_cfg = *cfg;
 }
 
+void _sde_shd_setup_roi_misr_bypass(struct sde_hw_roi_misr *ctx,
+		uint32_t roi_mask, struct sde_rect *roi_cfg)
+{
+	struct sde_shd_hw_roi_misr *hw_roi_misr;
+
+	if (!ctx || !roi_cfg)
+		return;
+
+	hw_roi_misr = container_of(ctx, struct sde_shd_hw_roi_misr, base);
+	hw_roi_misr->bypass_cfg.roi_mask = roi_mask;
+	memcpy(&hw_roi_misr->bypass_cfg.roi_info, roi_cfg,
+			ROI_MISR_MAX_ROIS_PER_MISR * sizeof(struct sde_rect));
+}
+
 static void _sde_shd_roi_misr_reset(struct sde_hw_roi_misr *ctx)
 {
 	/* do nothing */
@@ -598,6 +625,8 @@ static void _sde_shd_flush_hw_roi_misr(struct sde_hw_roi_misr *ctx)
 	roi_misr_c = &ctx->hw;
 	roi_info = &hw_roi_misr->misr_cfg;
 
+	spin_lock(&ctx->spin_lock);
+
 	_sde_shd_reset_hw_roi_misr(ctx);
 
 	for (i = 0; i < ROI_MISR_MAX_ROIS_PER_MISR; ++i) {
@@ -629,42 +658,54 @@ static void _sde_shd_flush_hw_roi_misr(struct sde_hw_roi_misr *ctx)
 	hw_roi_misr->cur_roi_mask = roi_info->roi_mask;
 	roi_info->roi_mask = 0;
 	SDE_REG_WRITE(roi_misr_c, ROI_MISR_OP_MODE, tmp_hw_mask);
+
+	spin_unlock(&ctx->spin_lock);
 }
 
-static void _sde_shd_dspp_setup_roi_misr(struct sde_hw_dspp *ctx,
-		uint32_t roi_mask, struct sde_rect *roi_cfg)
+static bool _sde_shd_flush_hw_roi_misr_bypass(struct sde_hw_roi_misr *ctx)
 {
-	struct sde_shd_hw_dspp *hw_dspp;
+	struct sde_shd_hw_roi_misr *hw_roi_misr;
+	struct shd_roi_bypass_range *bypass_cfg = NULL;
+	uint32_t op_mode = 0;
+	uint32_t bypass_off;
+	int i;
 
-	if (!ctx || !roi_cfg) {
-		pr_err("invalid param ctx %pK, roi_cfg %pK\n",
-				ctx, roi_cfg);
-		return;
+	if (!ctx) {
+		DRM_ERROR("invalid param hw_misr %pK\n",
+				ctx);
+		return false;
 	}
 
-	hw_dspp = container_of(ctx, struct sde_shd_hw_dspp, base);
+	hw_roi_misr = container_of(ctx, struct sde_shd_hw_roi_misr, base);
+	bypass_cfg = &hw_roi_misr->bypass_cfg;
+	bypass_off = ctx->caps->roi_bypass_off;
 
-	if (hw_dspp->dspp_controlled_by_shd)
-		return;
+	spin_lock(&ctx->spin_lock);
 
-	hw_dspp->orig->ops.setup_roi_misr(ctx, roi_mask, roi_cfg);
-}
+	for (i = 0; i < ROI_MISR_MAX_ROIS_PER_MISR; i++) {
+		if (bypass_cfg->roi_mask & BIT(i))
+			op_mode |= DSPP_ROI_MISR_OP_MODE(i);
 
-static void _sde_shd_flush_hw_dspp(struct sde_hw_dspp *ctx)
-{
-	struct sde_shd_hw_dspp *hw_dspp;
+		SDE_REG_WRITE(&ctx->hw, bypass_off
+				+ DSPP_ROI_MISR_ROI_POSITION(i),
+				ROI_POSITION_VAL(bypass_cfg->roi_info[i].x,
+					bypass_cfg->roi_info[i].y));
+		SDE_REG_WRITE(&ctx->hw, bypass_off
+				+ DSPP_ROI_MISR_ROI_SIZE(i),
+				ROI_POSITION_VAL(bypass_cfg->roi_info[i].w,
+					bypass_cfg->roi_info[i].h));
+	}
 
-	if (!ctx)
-		return;
+	/* set ROI_EN and ROI_BYPASS_EN */
+	SDE_REG_WRITE(&ctx->hw, bypass_off, op_mode);
+	/* set TFO_ONLY_BYPASS */
+	SDE_REG_WRITE(&ctx->hw, bypass_off
+			+ DSPP_ROI_MISR_ROI_CTRL,
+			DSPP_TFO_ONLY_BYPASS_ENABLE);
 
-	hw_dspp = container_of(ctx, struct sde_shd_hw_dspp, base);
+	spin_unlock(&ctx->spin_lock);
 
-	if (!hw_dspp->dspp_controlled_by_shd)
-		return;
-
-	hw_dspp->orig->ops.setup_roi_misr(ctx,
-			hw_dspp->bypass_cfg.roi_mask,
-			hw_dspp->bypass_cfg.roi_info);
+	return true;
 }
 
 void sde_shd_hw_flush(struct sde_hw_ctl *ctl_ctx,
@@ -674,7 +715,7 @@ void sde_shd_hw_flush(struct sde_hw_ctl *ctl_ctx,
 {
 	struct sde_hw_blk_reg_map *c;
 	unsigned long lock_flags;
-	int i;
+	int i,j;
 
 	c = &ctl_ctx->hw;
 
@@ -688,11 +729,24 @@ void sde_shd_hw_flush(struct sde_hw_ctl *ctl_ctx,
 
 	_sde_shd_flush_hw_dsc_config(ctl_ctx);
 
-	for (i = 0; i < dspp_num; i++)
-		_sde_shd_flush_hw_dspp(dspp_ctx[i]);
+	for (i = 0; i < misr_num; i++) {
+		if ((misr_ctx[i]->caps->features & BIT(SDE_ROI_MISR_DSPP_BYPASS)) &&
+				_sde_shd_flush_hw_roi_misr_bypass(misr_ctx[i])) {
+			if (ctl_ctx->caps->features & BIT(SDE_CTL_UNIFIED_DSPP_FLUSH)) {
+				for (j = 0; j < dspp_num; j++) {
+					ctl_ctx->ops.update_bitmask_dspp_subblk(ctl_ctx,
+							dspp_ctx[j]->idx, SDE_DSPP_ROI_MISR_BYPASS, true);
+				}
+			} else {
+				for (j = 0; j < dspp_num; j++){
+					ctl_ctx->ops.update_bitmask_dspp(ctl_ctx,
+							dspp_ctx[j]->idx, true);
+				}
+			}
+		}
 
-	for (i = 0; i < misr_num; i++)
 		_sde_shd_flush_hw_roi_misr(misr_ctx[i]);
+	}
 
 	if (ctl_ctx->ops.trigger_flush)
 		ctl_ctx->ops.trigger_flush(ctl_ctx);
@@ -718,14 +772,10 @@ void sde_shd_hw_lm_init_op(struct sde_hw_mixer *ctx)
 	ctx->ops.clear_dim_layer = _sde_shd_clear_dim_layer;
 }
 
-void sde_shd_hw_dspp_init_op(struct sde_hw_dspp *ctx)
-{
-	ctx->ops.setup_roi_misr = _sde_shd_dspp_setup_roi_misr;
-}
-
 void sde_shd_hw_roi_misr_init_op(struct sde_hw_roi_misr *ctx)
 {
 	ctx->ops.setup_roi_misr = _sde_shd_setup_roi_misr;
+	ctx->ops.setup_roi_misr_bypass = _sde_shd_setup_roi_misr_bypass;
 	ctx->ops.reset_roi_misr = _sde_shd_roi_misr_reset;
 }
 

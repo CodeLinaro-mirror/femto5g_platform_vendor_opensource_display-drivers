@@ -444,7 +444,7 @@ enum {
  * @SDE_DSPP_DEMURA          Demura block
  * @SDE_DSPP_RC              RC block
  * @SDE_DSPP_SB              SB LUT DMA
- * @SDE_DSPP_ROI_MISR_BYPASS ROI MISR bypass block
+ * @SDE_DSPP_ROI_MISR_BYPASS ROI MISR bypass block.
  * @SDE_DSPP_MAX             maximum value
  */
 enum {
@@ -1392,14 +1392,34 @@ struct sde_dsc_cfg {
 };
 
 /**
+ * ROI_MISR features
+ * @SDE_ROI_MISR_DSPP_BYPASS this MISR's paired dspp supports a bypass
+ *                           sub-block (lets the dspp pass ROI pixels
+ *                           through untouched so this MISR captures clean,
+ *                           unprocessed CRC input). Set when
+ *                           "qcom,sde-dspp-roi-misr-bypass" (u32 offset) is
+ *                           present, listed alongside
+ *                           "qcom,sde-roi-misr-off"/"-size" in
+ *                           roi_misr_prop[]; the offset itself is stored in
+ *                           struct sde_roi_misr_cfg.dspp_bypass_off.
+ */
+enum {
+	SDE_ROI_MISR_DSPP_BYPASS = 0x1,
+};
+
+/**
  * struct sde_roi_misr_cfg - information of ROI_MISR blocks
  * @id                 enum identifying this block
  * @base               register offset of this block
  * @len                length of hardware block
  * @features           bit mask identifying sub-blocks/features
+ * @roi_bypass_off     offset of the dspp-side roi misr bypass sub-block
+ *                     relative to this roi misr's own base, valid when
+ *                     @SDE_ROI_MISR_DSPP_BYPASS is set in @features
  */
 struct sde_roi_misr_cfg {
 	SDE_HW_BLK_INFO;
+	u32 roi_bypass_off;
 };
 
 /**

@@ -80,13 +80,12 @@ struct sde_shd_hw_roi_misr {
 	uint32_t roi_mask;
 	uint32_t cur_roi_mask;
 	struct sde_roi_misr_hw_cfg misr_cfg;
+	struct shd_roi_bypass_range bypass_cfg;
 };
 
 void sde_shd_hw_ctl_init_op(struct sde_hw_ctl *ctx);
 
 void sde_shd_hw_lm_init_op(struct sde_hw_mixer *ctx);
-
-void sde_shd_hw_dspp_init_op(struct sde_hw_dspp *ctx);
 
 void sde_shd_hw_roi_misr_init_op(struct sde_hw_roi_misr *ctx);
 

@@ -42,6 +42,58 @@
 #define ROI_POSITION_VAL(x, y)                     ((x) | ((y) << 16))
 #define ROI_SIZE_VAL(w, h)                         ((w) | ((h) << 16))
 
+/*
+ * DSPP-side ROI MISR bypass sub-block. This is a physically distinct
+ * register block from the standalone ROI_MISR engine above (ROI_MISR_*
+ * macros) -- it does not run any CRC capture itself, it only lets the
+ * DSPP pass ROI regions through untouched (TFO_ONLY_BYPASS) so the
+ * downstream MISR engine captures unmodified pixels.
+ */
+#define DSPP_ROI_MISR_OP_MODE(i)                   (BIT(i) | BIT((i) + 16))
+#define DSPP_ROI_MISR_ROI_CTRL                     (0x10)
+#define DSPP_ROI_MISR_ROI_POSITION(i)               (0x40 + 0x4 * (i))
+#define DSPP_ROI_MISR_ROI_SIZE(i)                   (0x50 + 0x4 * (i))
+#define DSPP_TFO_ONLY_BYPASS_ENABLE                 (1)
+
+void sde_hw_roi_misr_setup_bypass(struct sde_hw_roi_misr *hw_misr,
+		uint32_t roi_mask, struct sde_rect *roi_cfg)
+{
+	uint32_t op_mode = 0;
+	uint32_t bypass_off;
+	int i;
+
+	if (!hw_misr || !roi_cfg) {
+		DRM_ERROR("invalid param hw_misr %pK, roi_cfg %pK\n",
+				hw_misr, roi_cfg);
+		return;
+	}
+
+	bypass_off = hw_misr->caps->roi_bypass_off;
+
+	spin_lock(&hw_misr->spin_lock);
+
+	for (i = 0; i < ROI_MISR_MAX_ROIS_PER_MISR; i++) {
+		if (roi_mask & BIT(i))
+			op_mode |= DSPP_ROI_MISR_OP_MODE(i);
+
+		SDE_REG_WRITE(&hw_misr->hw, bypass_off
+				+ DSPP_ROI_MISR_ROI_POSITION(i),
+				ROI_POSITION_VAL(roi_cfg[i].x, roi_cfg[i].y));
+		SDE_REG_WRITE(&hw_misr->hw, bypass_off
+				+ DSPP_ROI_MISR_ROI_SIZE(i),
+				ROI_POSITION_VAL(roi_cfg[i].w, roi_cfg[i].h));
+	}
+
+	/* set ROI_EN and ROI_BYPASS_EN */
+	SDE_REG_WRITE(&hw_misr->hw, bypass_off, op_mode);
+	/* set TFO_ONLY_BYPASS */
+	SDE_REG_WRITE(&hw_misr->hw, bypass_off
+			+ DSPP_ROI_MISR_ROI_CTRL,
+			DSPP_TFO_ONLY_BYPASS_ENABLE);
+
+	spin_unlock(&hw_misr->spin_lock);
+}
+
 static void sde_hw_roi_misr_setup(struct sde_hw_roi_misr *ctx,
 		struct sde_roi_misr_hw_cfg *cfg)
 {
@@ -90,6 +142,8 @@ static void sde_hw_roi_misr_reset(struct sde_hw_roi_misr *ctx)
 	struct sde_hw_blk_reg_map *roi_misr_c = &ctx->hw;
 	int i;
 
+	spin_lock(&ctx->spin_lock);
+
 	for (i = 0; i < ROI_MISR_MAX_ROIS_PER_MISR; ++i) {
 		SDE_REG_WRITE(roi_misr_c, ROI_MISR_POSITION(i), 0x0);
 		SDE_REG_WRITE(roi_misr_c, ROI_MISR_SIZE(i), 0x0);
@@ -98,6 +152,8 @@ static void sde_hw_roi_misr_reset(struct sde_hw_roi_misr *ctx)
 	}
 
 	SDE_REG_WRITE(roi_misr_c, ROI_MISR_OP_MODE, 0x0);
+
+	spin_unlock(&ctx->spin_lock);
 }
 
 static bool sde_hw_collect_signature(struct sde_hw_roi_misr *ctx,
@@ -154,6 +210,7 @@ static void _setup_roi_misr_ops(struct sde_hw_roi_misr_ops *ops,
 		unsigned long features)
 {
 	ops->setup_roi_misr = sde_hw_roi_misr_setup;
+	ops->setup_roi_misr_bypass = sde_hw_roi_misr_setup_bypass;
 	ops->collect_roi_misr_signature = sde_hw_collect_signature;
 	ops->reset_roi_misr = sde_hw_roi_misr_reset;
 };

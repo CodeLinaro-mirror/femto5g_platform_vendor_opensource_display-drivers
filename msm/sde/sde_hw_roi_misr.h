@@ -36,6 +36,9 @@ struct sde_hw_roi_misr_ops {
 	void (*setup_roi_misr)(struct sde_hw_roi_misr *ctx,
 			struct sde_roi_misr_hw_cfg *cfg);
 
+	void (*setup_roi_misr_bypass)(struct sde_hw_roi_misr *ctx,
+		uint32_t roi_mask, struct sde_rect *roi_cfg);
+
 	/**
 	 * reset_roi_misr - reset roi_misr register
 	 * @ctx: Pointer to roi_misr context

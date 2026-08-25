@@ -468,8 +468,6 @@ static int _sde_encoder_phys_shd_rm_reserve(struct sde_encoder_phys *phys_enc,
 		hw_dspp->shd_name = display->name;
 		hw_dspp->dspp_controlled_by_shd = bypass_state;
 		hw_dspp->dspp_enabled = display->dspp_enabled;
-		hw_dspp->bypass_cfg = display->bypass_range[i];
-		sde_shd_hw_dspp_init_op(&hw_dspp->base);
 
 		SDE_DEBUG("reserve DSPP%d from enc %d to %d\n",
 			hw_dspp->base.idx,
@@ -496,6 +494,8 @@ static int _sde_encoder_phys_shd_rm_reserve(struct sde_encoder_phys *phys_enc,
 		hw_roi_misr->base = *sde_hw_roi_misr;
 		hw_roi_misr->orig = sde_hw_roi_misr;
 		hw_roi_misr->roi_mask = display->misr_roi_mask;
+		hw_roi_misr->bypass_cfg = display->bypass_range[i];
+
 		sde_shd_hw_roi_misr_init_op(&hw_roi_misr->base);
 
 		SDE_DEBUG("reserve ROI_MISR%d %pK from enc %d to %d\n",
