@@ -10,6 +10,7 @@
 #include <linux/err.h>
 #include <linux/version.h>
 #include <linux/ktime.h>
+#include <video/mipi_display.h>
 
 #include "msm_drv.h"
 #include "sde_connector.h"
@@ -765,7 +766,6 @@ static int dsi_display_read_status(struct dsi_display_ctrl *ctrl,
 	struct drm_panel_esd_config *config;
 	struct dsi_cmd_desc *cmds;
 	struct dsi_panel *panel;
-	u32 flags = 0;
 
 	if (!display->panel || !ctrl || !ctrl->ctrl)
 		return -EINVAL;
@@ -787,29 +787,42 @@ static int dsi_display_read_status(struct dsi_display_ctrl *ctrl,
 	lenp = config->status_valid_params ?: config->status_cmds_rlen;
 	count = config->status_cmd.count;
 	cmds = config->status_cmd.cmds;
-	flags = DSI_CTRL_CMD_READ;
 
 	for (i = 0; i < count; ++i) {
+		u8 type = cmds[i].msg.type;
+		bool is_read = (type == MIPI_DSI_DCS_READ ||
+				type == MIPI_DSI_GENERIC_READ_REQUEST_0_PARAM ||
+				type == MIPI_DSI_GENERIC_READ_REQUEST_1_PARAM ||
+				type == MIPI_DSI_GENERIC_READ_REQUEST_2_PARAM);
+
 		memset(config->status_buf, 0x0, SZ_4K);
 
 		if (config->status_cmd.state == DSI_CMD_SET_STATE_LP)
 			cmds[i].msg.flags |= MIPI_DSI_MSG_USE_LPM;
 
 		cmds[i].msg.flags |= MIPI_DSI_MSG_UNICAST_COMMAND;
-		cmds[i].msg.rx_buf = config->status_buf;
-		cmds[i].msg.rx_len = config->status_cmds_rlen[i];
-		cmds[i].ctrl_flags = flags;
-		dsi_display_set_cmd_tx_ctrl_flags(display,&cmds[i]);
+
+		if (is_read) {
+			cmds[i].msg.rx_buf = config->status_buf;
+			cmds[i].msg.rx_len = config->status_cmds_rlen[i];
+			cmds[i].ctrl_flags = DSI_CTRL_CMD_READ;
+		} else {
+			cmds[i].msg.rx_buf = NULL;
+			cmds[i].msg.rx_len = 0;
+			cmds[i].ctrl_flags = 0;
+		}
+
+		dsi_display_set_cmd_tx_ctrl_flags(display, &cmds[i]);
 		rc = dsi_ctrl_transfer_prepare(ctrl->ctrl, cmds[i].ctrl_flags);
 		if (rc) {
-			DSI_ERR("prepare for rx cmd transfer failed rc=%d\n", rc);
+			DSI_ERR("prepare for rx cmd (0x%02x) transfer failed rc=%d\n", type, rc);
 			return rc;
 		}
 
 		rc = dsi_ctrl_cmd_transfer(ctrl->ctrl, &cmds[i]);
-		if (rc <= 0) {
-			DSI_ERR("rx cmd transfer failed rc=%d\n", rc);
-		} else {
+		if (rc < 0 || (is_read && rc == 0)) {
+			DSI_ERR("rx cmd (0x%02x) transfer failed rc=%d\n", type, rc);
+		} else if (is_read) {
 			memcpy(config->return_buf + start,
 				config->status_buf, lenp[i]);
 			start += lenp[i];
