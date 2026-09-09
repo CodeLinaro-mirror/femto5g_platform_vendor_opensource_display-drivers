@@ -1404,14 +1404,6 @@ const char *sde_conn_get_topology_name(struct drm_connector *conn,
 		struct msm_display_topology topology);
 
 /*
- * sde_connector_is_line_insertion_supported - get line insertion
- * feature bit value from panel
- * @sde_conn:    Pointer to sde connector structure
- * @Return: line insertion support status
- */
-bool sde_connector_is_line_insertion_supported(struct sde_connector *sde_conn);
-
-/*
  * sde_connector_report_panel_dead - report panel dead notification
  * @sde_conn:    Pointer to sde connector structure
  * @skip_pre_kickoff: boolean to skip pre kickoff
