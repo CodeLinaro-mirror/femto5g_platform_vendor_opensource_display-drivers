@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
  */
 
@@ -977,6 +977,8 @@ static ssize_t dp_debug_tpg_write(struct file *file,
 		const char __user *user_buff, size_t count, loff_t *ppos)
 {
 	struct dp_debug_private *debug = file->private_data;
+	struct dp_panel *panel;
+	struct drm_connector *drm_conn = NULL;
 	char buf[SZ_8];
 	size_t len = 0;
 	u32 tpg_pattern = 0;
@@ -987,26 +989,69 @@ static ssize_t dp_debug_tpg_write(struct file *file,
 	if (*ppos)
 		return 0;
 
+	mutex_lock(&debug->lock);
+
 	/* Leave room for termination char */
 	len = min_t(size_t, count, SZ_8 - 1);
 	if (copy_from_user(buf, user_buff, len))
-		goto bail;
+		goto out;
 
 	buf[len] = '\0';
 
 	if (kstrtoint(buf, 10, &tpg_pattern) != 0)
-		goto bail;
+		goto out;
 
 	DP_DEBUG("tpg_pattern: %d\n", tpg_pattern);
 
-	if (tpg_pattern == debug->dp_debug.tpg_pattern)
-		goto bail;
+	if (!debug->panel)
+		goto out;
 
-	if (debug->panel)
-		debug->panel->tpg_config(debug->panel, tpg_pattern);
+	panel = debug->panel;
+
+	/*
+	 * In MST mode debug->panel is only the base/template panel and is
+	 * never streamed on (panel_on stays false), so applying TPG on it is
+	 * silently dropped by dp_panel_tpg_config(). Redirect to the panel of
+	 * the stream currently driving mst_con_id (same lookup as the crc
+	 * node) so TPG takes effect immediately without a blank/unblank.
+	 */
+	if (debug->panel->mst_state) {
+		struct sde_connector *sde_conn;
+
+		if (!debug->mst_con_id) {
+			DP_ERR("mst_con_id not set\n");
+			goto out;
+		}
+
+		if (!debug->connector || !*debug->connector) {
+			DP_ERR("connector is NULL\n");
+			goto out;
+		}
+
+		drm_conn = drm_connector_lookup((*debug->connector)->dev,
+				NULL, debug->mst_con_id);
+		if (!drm_conn) {
+			DP_ERR("connector %u not in mst list\n",
+					debug->mst_con_id);
+			goto out;
+		}
+
+		sde_conn = to_sde_connector(drm_conn);
+		panel = sde_conn->drv_panel;
+		if (!panel || !sde_conn->mst_port) {
+			DP_ERR("invalid connector state %u\n",
+					debug->mst_con_id);
+			goto out;
+		}
+	}
+
+	panel->tpg_config(panel, tpg_pattern);
 
 	debug->dp_debug.tpg_pattern = tpg_pattern;
-bail:
+out:
+	if (drm_conn)
+		drm_connector_put(drm_conn);
+	mutex_unlock(&debug->lock);
 	return len;
 }
 

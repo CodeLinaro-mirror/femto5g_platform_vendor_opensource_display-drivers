@@ -2084,6 +2084,13 @@ static void dp_panel_tpg_config(struct dp_panel *dp_panel, u32 pattern)
 	catalog = panel->catalog;
 	pinfo = &panel->dp_panel.pinfo;
 
+	/*
+	 * catalog is shared across streams; select this panel's stream so the
+	 * TPG/BIST writes land on the right per-stream register block (dp_p0
+	 * vs dp_p1). Without this, MST always programs stream 0's block.
+	 */
+	catalog->stream_id = dp_panel->stream_id;
+
 	if (!panel->panel_on) {
 		DP_DEBUG("DP panel not enabled, handle TPG on next panel on\n");
 		return;
