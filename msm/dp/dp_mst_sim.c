@@ -323,6 +323,20 @@ static void dp_sim_host_hpd_irq(void *host_dev)
 		sim_dev->hpd_cb(sim_dev->host_dev, true, true);
 }
 
+int dp_sim_get_sim_mode(struct dp_aux_bridge *bridge, u32 *sim_mode)
+{
+	struct dp_sim_device *sim_dev;
+
+	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG))
+		return -EINVAL;
+
+	sim_dev = to_dp_sim_dev(bridge);
+
+	*sim_mode = sim_dev->sim_mode;
+
+	return 0;
+}
+
 int dp_sim_set_sim_mode(struct dp_aux_bridge *bridge, u32 sim_mode)
 {
 	struct dp_sim_device *sim_dev;
@@ -642,6 +656,8 @@ static int dp_sim_parse_edid_from_node(struct dp_sim_device *sim_dev,
 		goto fail;
 	}
 
+	mode->hdisplay = hdisplay;
+	mode->vdisplay = vdisplay;
 	mode->hsync_start = mode->hdisplay + h_front_porch;
 	mode->hsync_end = mode->hsync_start + h_pulse_width;
 	mode->htotal = mode->hsync_end + h_back_porch;
