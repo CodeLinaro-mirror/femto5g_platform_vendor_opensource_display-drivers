@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
  */
 
@@ -132,9 +133,9 @@ static bool sde_rot_fence_signaled(struct dma_fence *fence)
 	struct sde_rot_timeline *tl = to_sde_rot_timeline(fence);
 	bool status;
 
-	status = ((s32) (tl->curr_value - fence->seqno)) >= 0;
-	SDEROT_DBG("status:%d fence seq:%llu and timeline:%d\n",
-			status, fence->seqno, tl->curr_value);
+	status = ((s32) (tl->curr_value - (u32)fence->seqno)) >= 0;
+	SDEROT_DBG("status:%d fence seq:%u and timeline:%d\n",
+			status, (u32)fence->seqno, tl->curr_value);
 	return status;
 }
 
