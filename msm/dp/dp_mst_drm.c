@@ -141,6 +141,10 @@ struct dp_mst_private {
 	struct dp_display *dp_display;
 	const struct dp_drm_mst_fw_helper_ops *mst_fw_cbs;
 	struct mutex mst_lock;
+	/*
+	 * Serializes sideband RX handling with topology manager state changes.
+	 */
+	struct mutex sideband_lock;
 	struct mutex edid_lock;
 	enum dp_drv_state state;
 	bool mst_session_state;
@@ -229,12 +233,13 @@ static int dp_mst_detect_port(
 	struct dp_mst_private *mst = container_of(mgr,
 			struct dp_mst_private, mst_mgr);
 	int status = connector_status_disconnected;
+	bool session_active = READ_ONCE(mst->mst_session_state);
 
-	if (mst->mst_session_state)
+	if (session_active)
 		status = drm_dp_mst_detect_port(connector, ctx, mgr, port);
 
 	DP_MST_DEBUG("mst port status: %d, session state: %d\n",
-		status, mst->mst_session_state);
+		status, session_active);
 	return status;
 }
 
@@ -2070,19 +2075,46 @@ static int dp_mst_display_set_mgr_state(void *dp_display, bool state)
 	struct dp_mst_private *mst = dp->dp_mst_prv_info;
 
 	SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_ENTRY, state);
-	/*
-	 * on hpd high, set_mgr_state is called before hotplug event is sent
-	 * to usermode and mst_session_state should be updated here.
-	 * on hpd_low, set_mgr_state is called after hotplug event is sent and
-	 * the session_state was already updated prior to that.
-	 */
-	if (state)
-		mst->mst_session_state = state;
-
 	dp_mst_clear_edid_cache(dp);
 	mst->mst_fw_cbs = &drm_dp_mst_fw_helper_ops;
 
-	rc = mst->mst_fw_cbs->topology_mgr_set_mst(&mst->mst_mgr, state);
+	if (state) {
+		/*
+		 * Publish the session before enabling while holding sideband_lock.
+		 * An HPD IRQ can pass its lockless check, but cannot process the
+		 * sideband message until topology manager setup completes.
+		 */
+		mutex_lock(&mst->sideband_lock);
+		WRITE_ONCE(mst->mst_session_state, true);
+		rc = mst->mst_fw_cbs->topology_mgr_set_mst(&mst->mst_mgr, true);
+		if (rc < 0)
+			WRITE_ONCE(mst->mst_session_state, false);
+		mutex_unlock(&mst->sideband_lock);
+	} else {
+		/*
+		 * On hpd_low the session_state is normally cleared earlier by
+		 * dp_mst_display_hpd(). But when the hotplug notification is
+		 * skipped (e.g. force-connect keeps DP_STATE_CONNECT_NOTIFIED
+		 * set), that path is short-circuited and the state is left
+		 * stale. Clear it here before tearing down the topology so the
+		 * dp_mst_display_hpd_irq() guard cannot let a racing sideband
+		 * IRQ enter the parser.
+		 *
+		 * Taking sideband_lock also waits for any parser already in flight.
+		 * Once the state is false, an IRQ that passed the lockless check
+		 * will fail the second check under sideband_lock. Drop the lock
+		 * before topology teardown to avoid nesting it outside the MST
+		 * manager payload lock.
+		 */
+		mutex_lock(&mst->sideband_lock);
+		if (mst->mst_session_state)
+			DP_MST_DEBUG("clearing stale mst_session_state on teardown\n");
+		WRITE_ONCE(mst->mst_session_state, false);
+		mutex_unlock(&mst->sideband_lock);
+
+		rc = mst->mst_fw_cbs->topology_mgr_set_mst(&mst->mst_mgr, false);
+	}
+
 	if (rc < 0) {
 		DP_ERR("failed to set topology mgr state to %d. rc %d\n",
 				state, rc);
@@ -2105,8 +2137,11 @@ static void dp_mst_display_hpd(void *dp_display, bool hpd_status)
 	 * session state should be unset here for the connection status to be
 	 * updated accordingly.
 	 */
-	if (!hpd_status)
-		mst->mst_session_state = hpd_status;
+	if (!hpd_status) {
+		mutex_lock(&mst->sideband_lock);
+		WRITE_ONCE(mst->mst_session_state, hpd_status);
+		mutex_unlock(&mst->sideband_lock);
+	}
 
 	if (mst->first_event || !dp->force_connect_mode) {
 		dp_mst_hpd_event_notify(mst, hpd_status);
@@ -2118,19 +2153,21 @@ static void dp_mst_display_hpd(void *dp_display, bool hpd_status)
 
 static void dp_mst_display_hpd_irq(void *dp_display)
 {
-	int rc;
+	int rc = 0;
 	struct dp_display *dp = dp_display;
 	struct dp_mst_private *mst = dp->dp_mst_prv_info;
-	struct drm_connector *active_conn[MAX_DP_MST_DRM_BRIDGES];
+	struct drm_connector *active_conn[MAX_DP_MST_DRM_BRIDGES] = { NULL };
 	u8 esi[14];
 	unsigned int esi_res = DP_SINK_COUNT_ESI + 1;
-	bool handled;
+	bool handled = false;
+	bool process_connectors = false;
+	int i;
 
 	DP_MST_DEBUG("mst_display_hpd_irq: enter session_state=%d mst_initialized=%d aux=%pK\n",
-			mst->mst_session_state, mst->mst_initialized,
+			READ_ONCE(mst->mst_session_state), mst->mst_initialized,
 			mst->caps.drm_aux);
 
-	if (!mst->mst_session_state) {
+	if (!READ_ONCE(mst->mst_session_state)) {
 		DP_ERR("mst_hpd_irq received before mst session start\n");
 		return;
 	}
@@ -2148,6 +2185,13 @@ static void dp_mst_display_hpd_irq(void *dp_display)
 	if (esi[1] & DP_UP_REQ_MSG_RDY)
 		dp_mst_get_active_connectors(mst, active_conn);
 
+	mutex_lock(&mst->sideband_lock);
+	if (!mst->mst_session_state) {
+		DP_MST_INFO("mst session stopped before sideband processing\n");
+		goto unlock;
+	}
+
+	process_connectors = true;
 	rc = drm_dp_mst_hpd_irq(&mst->mst_mgr, esi, &handled);
 	DP_MST_DEBUG("mst_display_hpd_irq: handled=%d rc=%d\n",
 			handled, rc);
@@ -2158,17 +2202,25 @@ static void dp_mst_display_hpd_irq(void *dp_display)
 		DP_MST_DEBUG("mst_display_hpd_irq: ack write rc=%d esi_res=0x%x\n",
 				rc, esi_res);
 
-		if (esi[1] & DP_UP_REQ_MSG_RDY)
-			dp_mst_clear_edid_cache(dp);
-
 		if (rc != 3)
 			DP_ERR("dpcd esi_res failed. rlen=%d\n", rc);
 	} else {
 		DP_MST_DEBUG("mst_display_hpd_irq: event not handled\n");
 	}
 
-	if (esi[1] & DP_UP_REQ_MSG_RDY)
+unlock:
+	mutex_unlock(&mst->sideband_lock);
+
+	if ((esi[1] & DP_UP_REQ_MSG_RDY) && handled)
+		dp_mst_clear_edid_cache(dp);
+
+	if ((esi[1] & DP_UP_REQ_MSG_RDY) && process_connectors) {
 		dp_mst_update_active_connectors(mst, active_conn);
+	} else if (esi[1] & DP_UP_REQ_MSG_RDY) {
+		for (i = 0; i < MAX_DP_MST_DRM_BRIDGES; i++)
+			if (active_conn[i])
+				drm_connector_put(active_conn[i]);
+	}
 
 	DP_MST_DEBUG("mst display hpd_irq handled:%d rc:%d\n", handled, rc);
 }
@@ -2248,6 +2300,7 @@ int dp_mst_init(struct dp_display *dp_display)
 	dp_mst.dp_display = dp_display;
 
 	mutex_init(&dp_mst.mst_lock);
+	mutex_init(&dp_mst.sideband_lock);
 	mutex_init(&dp_mst.edid_lock);
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
@@ -2295,6 +2348,7 @@ int dp_mst_init(struct dp_display *dp_display)
 
 error:
 	mutex_destroy(&dp_mst.mst_lock);
+	mutex_destroy(&dp_mst.sideband_lock);
 	mutex_destroy(&dp_mst.edid_lock);
 	return ret;
 }
@@ -2322,6 +2376,7 @@ void dp_mst_deinit(struct dp_display *dp_display)
 	destroy_workqueue(mst->wq);
 
 	mutex_destroy(&mst->mst_lock);
+	mutex_destroy(&mst->sideband_lock);
 	mutex_destroy(&mst->edid_lock);
 
 	DP_MST_INFO("dp drm mst topology manager deinit completed\n");
@@ -2351,4 +2406,3 @@ void dp_mst_flush_work(struct dp_display *dp_display)
 	flush_workqueue(mst->wq);
 	SDE_ATRACE_END("dp_mst_flush_work");
 }
-
