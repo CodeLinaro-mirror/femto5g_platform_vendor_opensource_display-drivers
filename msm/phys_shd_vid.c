@@ -371,6 +371,7 @@ static int _sde_encoder_phys_shd_wait_for_vblank(struct sde_encoder_phys *phys_e
 	struct sde_hw_ctl *hw_ctl;
 	u32 flush_register = 0xebad;
 	bool timeout = false;
+	bool is_skip = false;
 
 	if (!phys_enc || !phys_enc->hw_ctl) {
 		pr_err("invalid encoder\n");
@@ -396,6 +397,7 @@ static int _sde_encoder_phys_shd_wait_for_vblank(struct sde_encoder_phys *phys_e
 		if (sde_crtc && !sde_crtc->enabled) {
 			SDE_INFO("Skipped, base CRTC%d is already disabled\n",
 					DRMID(&sde_crtc->base));
+			is_skip = true;
 			goto skip;
 		}
 
@@ -403,12 +405,14 @@ static int _sde_encoder_phys_shd_wait_for_vblank(struct sde_encoder_phys *phys_e
 		if (!sde_encoder_is_enabled(base_enc)) {
 			SDE_INFO("Skipped, base enc%d is already disabled\n",
 					DRMID(base_enc));
+			is_skip = true;
 			goto skip;
 		}
 
 		if (!sde_encoder_is_bridge_enabled(base_enc)) {
 			SDE_INFO("Skipped, base enc%d bridge is not enabled\n",
 					DRMID(base_enc));
+			is_skip = true;
 			goto skip;
 		}
 	}
@@ -437,9 +441,12 @@ skip:
 			ret = 0;
 		SDE_EVT32(DRMID(phys_enc->parent), new_cnt, flush_register, ret,
 				SDE_EVTLOG_FUNC_CASE1);
+	} else if (is_skip) {
+		new_cnt = atomic_add_unless(&phys_enc->pending_kickoff_cnt, -1, 0);
+		SDE_EVT32(DRMID(phys_enc->parent), new_cnt, ret, SDE_EVTLOG_FUNC_CASE2);
 	}
 
-	if (notify && timeout && atomic_add_unless(&phys_enc->pending_retire_fence_cnt, -1, 0)
+	if (notify && (timeout || is_skip) && atomic_add_unless(&phys_enc->pending_retire_fence_cnt, -1, 0)
 			&& phys_enc->parent_ops.handle_frame_done) {
 		phys_enc->parent_ops.handle_frame_done(phys_enc->parent, phys_enc, event);
 		if (ret == -ETIMEDOUT) {
