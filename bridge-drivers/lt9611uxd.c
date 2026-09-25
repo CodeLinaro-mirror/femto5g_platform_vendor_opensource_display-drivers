@@ -1904,13 +1904,21 @@ static irqreturn_t lt9611uxd_irq_thread_handler(int irq, void *dev_id)
 		dev_err(pdata->dev, "get irq status failed\n");
 	}
 
-	msleep(50);
+	mutex_unlock(&pdata->lock);
+
+	usleep_range(10000, 10500);
 
 	/* clear interrupt flags */
+	mutex_lock(&pdata->lock);
 	lt9611uxd_write_byte(pdata, 0xFF, 0xE0);
 	lt9611uxd_write_byte(pdata, 0xDF, irq_type);
-	msleep(20);
+	mutex_unlock(&pdata->lock);
+
+	usleep_range(15000, 15500);
+
+	mutex_lock(&pdata->lock);
 	lt9611uxd_write_byte(pdata, 0xDF, 0x00);
+	mutex_unlock(&pdata->lock);
 
 	if (pdata->cec_support) {
 		if (irq_type & IRQ_FLAG_CEC_RCV)
@@ -1921,8 +1929,6 @@ static irqreturn_t lt9611uxd_irq_thread_handler(int irq, void *dev_id)
 			queue_work(pdata->hpd_wq, &pdata->cec_tx_work);
 		}
 	}
-
-	mutex_unlock(&pdata->lock);
 
 	if (irq_edid_flag && !READ_ONCE(pdata->edid_ready))
 		queue_work(pdata->edid_wq_work, &pdata->edid_work);
