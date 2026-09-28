@@ -48,6 +48,7 @@ struct scanout_attrib {
 	uint32_t width_mm;
 	uint32_t height_mm;
 	uint32_t panel_orientation;
+	char port_name[VIRTIO_GPU_PORT_NAME_LEN];
 };
 
 struct virtio_plane_caps {

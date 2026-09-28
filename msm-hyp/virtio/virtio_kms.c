@@ -688,6 +688,12 @@ static int virtio_kms_get_connector_infos(struct msm_hyp_kms *hyp_kms,
 			virtio_kms_connector_get_type(attr->type,
 					i,
 					priv->panel_name);
+		if (attr->port_name[0] != '\0') {
+			snprintf(priv->panel_name, PANEL_NAME_LEN, "%s",
+					attr->port_name);
+			pr_debug("virtio: using host-provided port name '%s' for scanout %d\n",
+					attr->port_name, i);
+		}
 		priv->base.display_info.width_mm = attr->width_mm;
 		priv->base.display_info.height_mm = attr->height_mm;
 		priv->base.panel_orientation = attr->panel_orientation;

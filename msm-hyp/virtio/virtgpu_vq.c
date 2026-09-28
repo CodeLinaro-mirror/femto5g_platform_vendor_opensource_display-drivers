@@ -1148,6 +1148,8 @@ static void virtio_get_scanout_attribute(struct virtio_kms *kms,
 	output->attr.width_mm = le32_to_cpu(resp->width_mm);
 	output->attr.height_mm = le32_to_cpu(resp->height_mm);
 	output->attr.panel_orientation = le32_to_cpu(resp->panel_orientation);
+	memcpy(output->attr.port_name, resp->port_name, VIRTIO_GPU_PORT_NAME_LEN);
+	output->attr.port_name[VIRTIO_GPU_PORT_NAME_LEN - 1] = '\0';
 	pr_debug("virtio : scanout %d attr <%d %d (%dX%d) panel_orientation %d>\n",
 			scanout, output->attr.type,
 			output->attr.connection_status,

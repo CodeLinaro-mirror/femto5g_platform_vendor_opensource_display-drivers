@@ -13,6 +13,7 @@
 #define VIRTIO_GPU_MAX_PIXEL_FORMATS 32
 #define VIRTIO_GPU_MAX_PLANES 16
 #define VIRTIO_GPU_MAX_MODES 8
+#define VIRTIO_GPU_PORT_NAME_LEN 13
 
 #define VIRTIO_GPU_PORT_DSI 1
 #define VIRTIO_GPU_PORT_DP 2
@@ -152,6 +153,7 @@ struct virtio_gpu_resp_scanout_atttributes {
 	__le32 height_mm;
 	__le32 panel_orientation;
 	__le32 padding;
+	__u8 port_name[VIRTIO_GPU_PORT_NAME_LEN];
 };
 
 struct virtio_gpu_get_scanout_planes {
