@@ -4328,7 +4328,7 @@ static int sde_kms_pm_resume(struct device *dev)
 	struct sde_kms *sde_kms;
 	struct drm_encoder *enc;
 	struct drm_modeset_acquire_ctx ctx;
-	int ret, i;
+	int ret, i, lock_ret;
 
 	if (!dev)
 		return -EINVAL;
@@ -4369,10 +4369,27 @@ retry:
 		for (i = 0; i < TEARDOWN_DEADLOCK_RETRY_MAX; i++) {
 			ret = drm_atomic_helper_commit_duplicated_state(
 					sde_kms->suspend_state, &ctx);
-			if (ret != -EDEADLK)
+			if (ret == -EDEADLK) {
+				drm_modeset_backoff(&ctx);
+			} else if (ret == -EBUSY) {
+				SDE_INFO("restore state EBUSY (MST probe), retry %d/%d\n",
+						i + 1, TEARDOWN_DEADLOCK_RETRY_MAX);
+				drm_modeset_drop_locks(&ctx);
+				msleep(MST_PROBE_WAIT_MS);
+				do {
+					lock_ret = drm_modeset_lock_all_ctx(ddev, &ctx);
+					if (lock_ret == -EDEADLK)
+						drm_modeset_backoff(&ctx);
+				} while (lock_ret == -EDEADLK);
+				if (lock_ret != 0) {
+					SDE_ERROR("failed to reacquire modeset locks after MST probe wait, ret=%d\n",
+							lock_ret);
+					ret = lock_ret;
+					break;
+				}
+			} else {
 				break;
-
-			drm_modeset_backoff(&ctx);
+			}
 		}
 
 		if (ret < 0)
