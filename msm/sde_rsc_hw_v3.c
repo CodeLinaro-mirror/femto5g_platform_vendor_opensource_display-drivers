@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  * Copyright (c) 2016-2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #define pr_fmt(fmt)	"[sde_rsc_hw:%s:%d]: " fmt, __func__, __LINE__
@@ -503,7 +503,7 @@ static int sde_rsc_state_update_v3(struct sde_rsc_priv *rsc,
 	return rc;
 }
 
-int rsc_hw_init_v3(struct sde_rsc_priv *rsc)
+static int rsc_hw_init_v3(struct sde_rsc_priv *rsc)
 {
 	int rc = 0;
 
@@ -547,7 +547,7 @@ end:
 	return rc;
 }
 
-int rsc_hw_bwi_status_v3(struct sde_rsc_priv *rsc)
+static int rsc_hw_bwi_status_v3(struct sde_rsc_priv *rsc)
 {
 	int count, bw_ack;
 	int rc = 0;

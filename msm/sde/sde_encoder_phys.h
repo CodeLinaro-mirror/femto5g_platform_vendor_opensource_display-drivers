@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
  * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef __SDE_ENCODER_PHYS_H__
@@ -835,6 +835,8 @@ void sde_encoder_helper_phys_disable(struct sde_encoder_phys *phys_enc,
  * @phys_enc: Pointer to physical encoder structure
  */
 void sde_encoder_helper_phys_reset(struct sde_encoder_phys *phys_enc);
+void sde_encoder_phys_cmd_irq_control(struct sde_encoder_phys *phys_enc,
+		bool enable);
 
 /**
  * sde_encoder_helper_setup_misr - helper function to setup misr

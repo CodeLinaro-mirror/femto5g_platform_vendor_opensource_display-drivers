@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2017, 2020 The Linux Foundation. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef __SDE_ENCODER_DCE_H__
@@ -34,6 +35,6 @@ int sde_encoder_dce_setup(struct sde_encoder_virt *sde_enc,
  * sde_encoder_dce_flush :function to flush the compression configuration
  * @sde_enc: pointer to virtual encoder structure
  */
-void sde_encoder_dce_flush(struct sde_encoder_virt *sde_enc);
+int sde_encoder_dce_flush(struct sde_encoder_virt *sde_enc);
 
 #endif /* __SDE_ENCODER_DCE_H__ */
