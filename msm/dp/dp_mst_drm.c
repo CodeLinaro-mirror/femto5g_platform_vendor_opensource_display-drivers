@@ -575,7 +575,14 @@ static void _dp_mst_bridge_pre_disable_part2(struct dp_mst_bridge *dp_bridge)
 		return;
 	}
 
-	mst->mst_fw_cbs->check_act_status(&mst->mst_mgr);
+	/*
+	 * Some sinks do not report ACT_HANDLED for payload delete/clean-slot
+	 * updates. Keep the local teardown below, but do not block disable on
+	 * the ACT poll for this path.
+	 */
+	DP_MST_DEBUG("skip ACT wait for payload delete conn:%d bridge:%d vcpi:%d slots:%d\n",
+		DP_MST_CONN_ID(dp_bridge), dp_bridge->id, dp_bridge->vcpi,
+		dp_bridge->num_slots);
 
 	mst->mst_fw_cbs->update_payload_part2(&mst->mst_mgr);
 
