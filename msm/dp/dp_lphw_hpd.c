@@ -98,6 +98,11 @@ static irqreturn_t dp_tlmm_isr(int unused, void *data)
 	 */
 	usleep_range(99000, 100000);
 
+	if (READ_ONCE(lphw_hpd->base.skip_isr)) {
+		DP_INFO("DP ignored TLMM ISR during suspend\n");
+		return IRQ_HANDLED;
+	}
+
 	hpd = gpio_get_value_cansleep(lphw_hpd->gpio_cfg.gpio);
 
 	DP_INFO("DP lphw_hpd state = %d, new hpd state = %d\n", lphw_hpd->hpd, hpd);
@@ -188,7 +193,7 @@ static void dp_lphw_hpd_isr(struct dp_hpd *dp_hpd)
 	if (!(isr & DP_HPD_INT_STATUS_MASK))
 		return;
 
-	if (lphw_hpd->base.skip_isr) {
+	if (READ_ONCE(lphw_hpd->base.skip_isr)) {
 		DP_INFO("DP ignored isr during dp suspend, hpd isr state: 0x%x\n", isr);
 		return;
 	}

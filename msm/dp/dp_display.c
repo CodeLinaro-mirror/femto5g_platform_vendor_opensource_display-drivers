@@ -244,12 +244,6 @@ static irqreturn_t dp_display_irq(int irq, void *dev_id)
 
 	/* DP HPD isr */
 	if (dp->hpd->type == DP_HPD_LPHW) {
-		if (dp_display_state_is(DP_STATE_SUSPENDED) &&
-				dp->parser->force_connect_mode)
-			dp->hpd->skip_isr = true;
-		else
-			dp->hpd->skip_isr = false;
-
 		dp->hpd->isr(dp->hpd);
 	}
 
@@ -1552,6 +1546,12 @@ static int dp_display_usbpd_configure_cb(struct device *dev)
 	}
 
 	mutex_lock(&dp->session_lock);
+	if (dp_display_state_is(DP_STATE_SUSPENDED) &&
+			dp->parser->force_connect_mode) {
+		DP_INFO("skip HPD configure during suspend\n");
+		mutex_unlock(&dp->session_lock);
+		return 0;
+	}
 
 	if (dp_display_state_is(DP_STATE_TUI_ACTIVE)) {
 		dp_display_state_log("[TUI is active]");
@@ -4282,6 +4282,10 @@ static int dp_pm_prepare(struct device *dev)
 		dp->ctrl->abort(dp->ctrl, true);
 	}
 
+	if (dp->hpd->type == DP_HPD_LPHW &&
+			dp->parser && dp->parser->force_connect_mode)
+		WRITE_ONCE(dp->hpd->skip_isr, true);
+
 	dp_display_state_add(DP_STATE_SUSPENDED);
 
 	mutex_unlock(&dp->session_lock);
@@ -4358,6 +4362,9 @@ static void dp_pm_complete(struct device *dev)
 	}
 
 	dp_display_state_remove(DP_STATE_SUSPENDED);
+	if (dp->hpd->type == DP_HPD_LPHW &&
+			dp->parser && dp->parser->force_connect_mode)
+		WRITE_ONCE(dp->hpd->skip_isr, false);
 	mutex_unlock(&dp->session_lock);
 
 	if (flush_connect_work) {
