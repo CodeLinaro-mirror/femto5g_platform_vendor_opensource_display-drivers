@@ -52,6 +52,12 @@ void dp_mst_clear_edid_cache(void *dp_display);
  * @display: Pointer to private display structure
  */
 void dp_mst_flush_work(struct dp_display *dp_display);
+
+/**
+ * dp_mst_flush_probe_work - wait for MST topology probe to finish
+ * @display: Pointer to private display structure
+ */
+void dp_mst_flush_probe_work(void *dp_display);
 #else
 
 static inline int dp_mst_drm_bridge_init(void *display,
@@ -77,8 +83,11 @@ static inline int dp_mst_deinit(struct dp_display *dp_display)
 static inline void dp_mst_clear_edid_cache(void *display)
 {
 }
-
 static inline void dp_mst_flush_work(struct dp_display *dp_display)
+{
+}
+
+static inline void dp_mst_flush_probe_work(void *display)
 {
 }
 #endif /* CONFIG_DRM_MSM_DP_MST */

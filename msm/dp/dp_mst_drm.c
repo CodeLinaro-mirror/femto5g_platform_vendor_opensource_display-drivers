@@ -1238,6 +1238,7 @@ static int dp_mst_connector_atomic_check(struct drm_connector *connector,
 	struct dp_mst_bridge *bridge;
 	struct dp_mst_bridge_state *bridge_state;
 	struct drm_bridge *drm_bridge;
+	struct drm_dp_mst_port *mst_port;
 	struct dp_display *dp_display = display;
 	struct dp_mst_private *mst = dp_display->dp_mst_prv_info;
 	struct sde_connector *c_conn = to_sde_connector(connector);
@@ -1338,9 +1339,13 @@ mode_set:
 
 	if (drm_atomic_crtc_needs_modeset(crtc_state) && crtc_state->active) {
 		c_conn = to_sde_connector(connector);
+		mst_port = c_conn->mst_port;
 
-		if (!c_conn->mst_port) {
-			rc = -EINVAL;
+		if (!mst_port || !mst_port->connector) {
+			DP_MST_INFO("conn:%d mst_port:%pK port_connector:%pK not ready\n",
+					connector->base.id, mst_port,
+					mst_port ? mst_port->connector : NULL);
+			rc = -EAGAIN;
 			goto end;
 		}
 
@@ -2405,4 +2410,19 @@ void dp_mst_flush_work(struct dp_display *dp_display)
 		flush_work(&mgr->delayed_destroy_work);
 	flush_workqueue(mst->wq);
 	SDE_ATRACE_END("dp_mst_flush_work");
+}
+
+void dp_mst_flush_probe_work(void *dp_display)
+{
+	struct dp_display *dp = dp_display;
+	struct dp_mst_private *mst;
+
+	if (!dp || !dp->dp_mst_prv_info)
+		return;
+
+	mst = dp->dp_mst_prv_info;
+	if (!mst->mst_initialized)
+		return;
+
+	flush_work(&mst->mst_mgr.work);
 }
