@@ -4038,6 +4038,7 @@ static int dp_display_get_display_type(struct dp_display *dp_display,
 		const char **display_type)
 {
 	struct dp_display_private *dp;
+	struct device_node *of_node;
 
 	if (!dp_display || !display_type) {
 		DP_ERR("invalid input\n");
@@ -4045,8 +4046,15 @@ static int dp_display_get_display_type(struct dp_display *dp_display,
 	}
 
 	dp = container_of(dp_display, struct dp_display_private, dp_display);
+	of_node = dp->pdev->dev.of_node;
 
-	*display_type = dp->parser->display_type;
+	if (dp->parser)
+		*display_type = dp->parser->display_type;
+	else
+		*display_type = of_get_property(of_node, "qcom,display-type", NULL);
+
+	if (!(*display_type))
+		*display_type = "unknown";
 
 	return 0;
 }
@@ -4069,7 +4077,10 @@ static int dp_display_mst_get_fixed_topology_display_type(
 
 	dp = container_of(dp_display, struct dp_display_private, dp_display);
 
-	*display_type = dp->parser->mst_fixed_display_type[strm_id];
+	if (dp->parser)
+		*display_type = dp->parser->mst_fixed_display_type[strm_id];
+	if (!(*display_type))
+		*display_type = "unknown";
 
 	return 0;
 }

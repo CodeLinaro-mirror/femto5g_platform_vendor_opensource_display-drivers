@@ -1010,6 +1010,61 @@ void dp_mst_clear_edid_cache(void *dp_display) {
 	SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_EXIT);
 }
 
+static int dp_mst_connector_get_info(struct drm_connector *connector,
+		struct msm_display_info *info, void *data)
+{
+	struct dp_display *display = data;
+	struct dp_mst_private *mst = NULL;
+	const char *display_type = NULL;
+	struct sde_connector *c_conn = NULL;
+	u32 ret = 0;
+	u32 idx = 0;
+
+	if (!info || !display || !display->drm_dev) {
+		DP_ERR("invalid params\n");
+		return -EINVAL;
+	}
+
+	/*get dp base connector info*/
+	ret = dp_connector_get_info(connector, info, data);
+	if (ret) {
+		DP_ERR("base dp connector get info failed\n");
+		return ret;
+	}
+
+	/*reset info->display_type before setting for mst dp*/
+	info->display_type = SDE_CONNECTOR_UNDEFINED;
+
+	if (connector && display->dp_mst_prv_info) {
+		mst = display->dp_mst_prv_info;
+		c_conn = to_sde_connector(connector);
+
+		for (idx = 0; idx < MAX_DP_MST_DRM_BRIDGES; idx++) {
+			display_type = NULL;
+
+			if (mst->mst_bridge[idx].encoder != c_conn->encoder)
+				continue;
+
+			if (display->mst_get_fixed_topology_display_type) {
+				display->mst_get_fixed_topology_display_type(
+						display, mst->mst_bridge[idx].id,
+						&display_type);
+				if (display_type) {
+					DP_DEBUG("mst stream[%d] display_type=%s\n",
+						mst->mst_bridge[idx].id, display_type);
+					if (!strcmp(display_type, "primary"))
+						info->display_type = SDE_CONNECTOR_PRIMARY;
+					else if (!strcmp(display_type, "secondary"))
+						info->display_type = SDE_CONNECTOR_SECONDARY;
+				}
+			}
+			break;
+		}
+	}
+
+	return 0;
+}
+
 static int dp_mst_connector_get_modes(struct drm_connector *connector,
 		void *display, const struct msm_resource_caps_info *avail_res)
 {
@@ -2003,7 +2058,7 @@ dp_mst_drm_fixed_connector_init(struct dp_display *dp_display,
 		.detect_ctx = dp_mst_fixed_connector_detect,
 		.get_modes  = dp_mst_connector_get_modes,
 		.mode_valid = dp_mst_connector_mode_valid,
-		.get_info   = dp_connector_get_info,
+		.get_info   = dp_mst_connector_get_info,
 		.get_mode_info  = dp_mst_connector_get_mode_info,
 		.atomic_best_encoder = dp_mst_fixed_atomic_best_encoder,
 		.atomic_check = dp_mst_connector_atomic_check,

@@ -38,6 +38,18 @@
 #define DSI_VALIDATE_FLAG_ALLOW_ADJUST	0x1
 
 /**
+ * enum dsi_display_index - enumerates DSI display index
+ * @DSI_0: correlate with dsi-ctrl-0, cell-index 0
+ * @DSI_1: correlate with dsi-ctrl-1, cell-index 1
+ * @DSI_MAX: Maxinum displays limited the number of dsi-ctrls
+ * */
+enum dsi_display_index {
+	DSI_0,
+	DSI_1,
+	DSI_MAX,
+};
+
+/**
  * enum dsi_display_selection_type - enumerates DSI display selection types
  * @DSI_PRIMARY:    primary DSI display selected from module parameter
  * @DSI_SECONDARY:  Secondary DSI display selected from module parameter
@@ -185,6 +197,7 @@ struct dsi_display_ext_bridge {
  * @misr_enable       Frame MISR enable/disable
  * @misr_frame_count  Number of frames to accumulate the MISR value
  * @esd_trigger       field indicating ESD trigger through debugfs
+ * @display_index:    index of dsi physical interface.
  * @poms_te_work      POMS delayed work for disabling panel TE
  * @te_source         vsync source pin information
  * @clk_gating_config Clocks for which clock gating needs to be enabled
@@ -214,6 +227,7 @@ struct dsi_display {
 	bool is_te_irq_enabled;
 	struct completion esd_te_gate;
 
+	u32 display_index;
 	u32 ctrl_count;
 	struct dsi_display_ctrl ctrl[MAX_DSI_CTRLS_PER_DISPLAY];
 

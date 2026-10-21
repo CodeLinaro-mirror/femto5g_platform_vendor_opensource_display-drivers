@@ -1877,12 +1877,6 @@ static bool _sde_rm_check_lm_and_get_connected_blks(
 					lm_cfg->id, ffs(conn_lm_mask));
 			return false;
 		}
-	} else if ((!is_conn_primary && lm_primary_pref) ||
-			(!is_conn_secondary && lm_secondary_pref)) {
-		SDE_DEBUG(
-			"display preference is not met. display_type: %d lm_features: %lx\n",
-			(int)reqs->hw_res.display_type, lm_cfg->features);
-		return false;
 	}
 
 	/* Already reserved? */
@@ -2067,7 +2061,8 @@ static int _sde_rm_reserve_lms(
 	}
 
 	if (lm_count != reqs->topology->num_lm) {
-		SDE_DEBUG("unable to find appropriate mixers\n");
+		SDE_ERROR("unable to find appropriate mixers, lm_count: %d, reqs->topology->num_lm:%d\n",
+				lm_count, reqs->topology->num_lm);
 		return -ENAVAIL;
 	}
 
@@ -3461,13 +3456,9 @@ static int _sde_rm_populate_requirements(
 	}
 
 	/*
-	 * select dspp HW block for all dsi displays and ds for only
-	 * primary dsi display.
+	 * ds for only primary dsi display.
 	 */
 	if (conn_state->connector->connector_type == DRM_MODE_CONNECTOR_DSI) {
-		if (!RM_RQ_DSPP(reqs))
-			reqs->top_ctrl |= BIT(SDE_RM_TOPCTL_DSPP);
-
 		if (!RM_RQ_DS(reqs) && rm->hw_mdp->caps->has_dest_scaler &&
 		    sde_encoder_is_primary_display(enc))
 			reqs->top_ctrl |= BIT(SDE_RM_TOPCTL_DS);

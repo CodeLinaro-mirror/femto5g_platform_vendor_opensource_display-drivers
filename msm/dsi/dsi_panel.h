@@ -42,6 +42,12 @@
 #define MIPI_DSI_MSG_BATCH_COMMAND BIT(6)
 #define MIPI_DSI_MSG_UNICAST_COMMAND BIT(7)
 
+enum dsi_panel_conn_dsi_index {
+	DSI_PANEL_0 = 0,
+	DSI_PANEL_1,
+	DSI_PANEL_MAX,
+};
+
 enum dsi_panel_rotation {
 	DSI_PANEL_ROTATE_NONE = 0,
 	DSI_PANEL_ROTATE_HV_FLIP,
@@ -214,6 +220,8 @@ struct dsi_panel_ops {
 struct dsi_panel {
 	const char *name;
 	const char *type;
+	/*connected dsi index*/
+	u32 dsi_index;
 	struct device_node *panel_of_node;
 	struct mipi_dsi_device mipi_device;
 	bool panel_ack_disabled;
@@ -304,7 +312,7 @@ static inline bool dsi_panel_is_type_oled(struct dsi_panel *panel)
 struct dsi_panel *dsi_panel_get(struct device *parent,
 				struct device_node *of_node,
 				struct device_node *parser_node,
-				const char *type,
+				u32 dsi_index,
 				int topology_override,
 				bool trusted_vm_env);
 
