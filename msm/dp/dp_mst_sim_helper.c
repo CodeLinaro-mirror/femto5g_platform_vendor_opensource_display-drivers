@@ -218,6 +218,13 @@ static bool dp_mst_sim_decode_sideband_msg_hdr(struct drm_dp_sideband_msg_hdr *h
 	hdr->broadcast = (buf[idx] >> 7) & 0x1;
 	hdr->path_msg = (buf[idx] >> 6) & 0x1;
 	hdr->msg_len = buf[idx] & 0x3f;
+
+	/* min. 1 byte for body CRC */
+	if (hdr->msg_len < 1) {
+		DP_MST_DEBUG("zero sideband msg body length\n");
+		return false;
+	}
+
 	idx++;
 	hdr->somt = (buf[idx] >> 7) & 0x1;
 	hdr->eomt = (buf[idx] >> 6) & 0x1;
@@ -251,6 +258,12 @@ static bool dp_mst_sim_sideband_msg_build(struct drm_dp_sideband_msg_rx *msg,
 
 		/* get length contained in this portion */
 		msg->curchunk_len = recv_hdr.msg_len;
+
+		if (msg->curchunk_len < 1) {
+			DP_ERR("invalid sideband msg body length: %d\n",
+			       msg->curchunk_len);
+			return false;
+		}
 		msg->curchunk_hdrlen = hdrlen;
 
 		/* we have already gotten an somt - don't bother parsing */

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2021-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
  */
 
@@ -482,9 +482,11 @@ static ssize_t dp_debug_write_hpd(struct file *file,
 		goto end;
 
 	hpd &= hpd_data_mask;
-	debug->hotplug = !!(hpd & BIT(0));
 
+	mutex_lock(&debug->lock);
+	debug->hotplug = !!(hpd & BIT(0));
 	debug->dp_debug.psm_enabled = !!(hpd & BIT(1));
+	mutex_unlock(&debug->lock);
 
 	/*
 	 * print hotplug value as this code is executed

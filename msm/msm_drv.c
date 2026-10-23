@@ -403,6 +403,7 @@ static int msm_irq_postinstall(struct drm_device *dev)
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
 static int msm_irq_install(struct drm_device *dev, unsigned int irq)
 {
+	struct msm_drm_private *priv = dev->dev_private;
 	int ret;
 
 	if (irq == IRQ_NOTCONNECTED)
@@ -414,9 +415,12 @@ static int msm_irq_install(struct drm_device *dev, unsigned int irq)
 	if (ret)
 		return ret;
 
+	priv->irq_requested = true;
+
 	ret = msm_irq_postinstall(dev);
 	if (ret) {
 		free_irq(irq, dev);
+		priv->irq_requested = false;
 		return ret;
 	}
 
@@ -429,7 +433,10 @@ static void msm_irq_uninstall(struct drm_device *dev)
 	struct msm_kms *kms = priv->kms;
 
 	kms->funcs->irq_uninstall(kms);
-	free_irq(kms->irq, dev);
+	if (priv->irq_requested) {
+		free_irq(kms->irq, dev);
+		priv->irq_requested = false;
+	}
 }
 #else
 static void msm_irq_uninstall(struct drm_device *dev)

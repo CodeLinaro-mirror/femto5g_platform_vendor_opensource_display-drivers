@@ -1040,6 +1040,8 @@ struct msm_drm_private {
 
 	struct msm_kms *kms;
 
+	bool irq_requested;
+
 	struct sde_power_handle phandle;
 
 	/* subordinate devices, if present: */
