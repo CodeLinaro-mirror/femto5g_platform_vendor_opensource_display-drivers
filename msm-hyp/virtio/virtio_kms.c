@@ -27,6 +27,7 @@
 #define MAX_VERT_DECIMATION    4
 #define SSPP_UNITY_SCALE       1
 #define MAX_NUM_LIMIT_PAIRS    16
+#define MAX_NUM_STAGES         11
 #define DBG_BUF_COUNT          50
 #define DEFAULT_MAX_MDP_CLK    575
 #define MAX_LAYERS_MULTIPIPE   4
@@ -1655,7 +1656,7 @@ static int virtio_kms_get_crtc_infos(struct msm_hyp_kms *hyp_kms,
 	struct virtio_crtc_info_priv *priv;
 	int i;
 	int plane_cnt = 0;
-	uint32_t plane_idx = 0;
+
 	if (!kms || !crtc_num)
 		return -EINVAL;
 
@@ -1670,12 +1671,15 @@ static int virtio_kms_get_crtc_infos(struct msm_hyp_kms *hyp_kms,
 			return -ENOMEM;
 		}
 
-		priv->base.max_blendstages = 0;
-		for (plane_idx = 0; plane_idx < kms->outputs[i].plane_cnt; plane_idx++) {
-			if (kms->outputs[i].plane_caps[plane_idx].master_plane_id < 0)
-				++priv->base.max_blendstages;
+		priv->base.max_blendstages = kms->outputs[i].plane_cnt;
+
+		if (priv->base.max_blendstages > MAX_NUM_STAGES) {
+			priv->base.max_blendstages = MAX_NUM_STAGES;
+			pr_debug("plane count %d exceeds the maximum blend stage %d of crtc\n",
+					kms->outputs[i].plane_cnt, priv->base.max_blendstages);
 		}
 		pr_err("virtio : blendstage %d\n", priv->base.max_blendstages);
+
 		priv->base.primary_plane_index = plane_cnt;
 		plane_cnt += kms->outputs[i].plane_cnt;
 
@@ -1909,7 +1913,7 @@ static void virtio_kms_destroy_framebuffer(struct drm_framebuffer *framebuffer)
 	}
 	mutex_lock(&fb_priv->kms->channel[client_id].hyp_chl_lock[CHANNEL_CMD]);
 
-	unexport_flags |= HABMM_EXPIMP_FLAGS_FD;
+	unexport_flags |= HABMM_EXPIMP_FLAGS_DMABUF;
 	rc = habmm_unexport(
 			handle,
 			mem->shmem_id,
@@ -2395,8 +2399,10 @@ static int _virtio_kms_hw_init(struct virtio_kms *kms, struct device *dev)
 
 	for (scanout = 0; scanout < kms->num_scanouts; scanout++) {
 		rc = virtio_kms_scanout_init(kms, scanout, dev);
-		if (rc)
+		if (rc) {
 			pr_err("scanout init failed %d\n", scanout);
+			goto error;
+		}
 	}
 error:
 	return rc;
@@ -2642,6 +2648,12 @@ exit:
 static void virtio_kms_vsync(struct virtio_kms *kms, uint32_t scanout)
 {
 	struct drm_crtc *crtc = kms->outputs[scanout].crtc;
+
+	if (!crtc) {
+		pr_err("virtio: crtc is NULL for scanout %d\n", scanout);
+		return;
+	}
+
 	msm_hyp_crtc_vblank_done(crtc);
 
 	if (kms->outputs[scanout].vblank_enabled) {
