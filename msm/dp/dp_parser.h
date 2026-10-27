@@ -245,6 +245,7 @@ struct dp_parser {
 
 	bool no_aux_switch;
 	bool lphw_hpd;
+	bool hdcp_en;
 	u32 max_lane_count;
 
 	u32 mst_fixed_port[MAX_DP_MST_STREAMS];

@@ -171,7 +171,7 @@ static int dp_parser_misc(struct dp_parser *parser)
 			"qcom,max-link-lanes", &parser->max_lane_count);
 	if (rc){
 		// Fallback for older kernels or if property missing
-        rc = of_property_read_u32(of_node, "qcom,max-lane-count", &parser->max_lane_count);
+		rc = of_property_read_u32(of_node, "qcom,max-lane-count", &parser->max_lane_count);
 	}
 
 	if (rc || parser->max_lane_count < 1 || parser->max_lane_count > 4){
@@ -181,6 +181,9 @@ static int dp_parser_misc(struct dp_parser *parser)
 	parser->display_type = of_get_property(of_node, "qcom,display-type", NULL);
 	if (!parser->display_type)
 		parser->display_type = "unknown";
+
+	parser->hdcp_en = of_property_read_bool(of_node,
+			"qcom,dp-hdcp-en");
 
 	return 0;
 }

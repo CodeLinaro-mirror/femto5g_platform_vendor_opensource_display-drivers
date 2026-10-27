@@ -384,7 +384,7 @@ static void dp_display_update_hdcp_info(struct dp_display_private *dp)
 		}
 	}
 
-	DP_DEBUG("HDCP version supported: %s\n",
+	DP_INFO("HDCP version supported: %s\n",
 		sde_hdcp_version(dp->link->hdcp_status.hdcp_version));
 }
 
@@ -394,7 +394,7 @@ static void dp_display_check_source_hdcp_caps(struct dp_display_private *dp)
 	struct dp_hdcp_dev *hdcp_dev = dp->hdcp.dev;
 
 	if (dp->debug->hdcp_disabled) {
-		DP_DEBUG("hdcp disabled\n");
+		DP_INFO("hdcp disabled\n");
 		return;
 	}
 
@@ -857,7 +857,8 @@ static void dp_display_unbind(struct device *dev, struct device *master,
 		(void)dp->power->power_client_deinit(dp->power);
 	if (dp->aux)
 		(void)dp->aux->drm_aux_deregister(dp->aux);
-	dp_display_deinitialize_hdcp(dp);
+	if (dp->parser && dp->parser->hdcp_en)
+		dp_display_deinitialize_hdcp(dp);
 }
 
 static const struct component_ops dp_display_comp_ops = {
@@ -2382,7 +2383,10 @@ skip_node_name:
 		goto error_hpd;
 	}
 
-	hdcp_disabled = !!dp_display_initialize_hdcp(dp);
+	if (dp->parser->hdcp_en)
+		hdcp_disabled = !!dp_display_initialize_hdcp(dp);
+	else
+		hdcp_disabled = true;
 
 	debug_in.panel = dp->panel;
 	debug_in.hpd = dp->hpd;
