@@ -2679,6 +2679,7 @@ static int dp_display_enable(struct dp_display *dp_display, void *panel)
 {
 	int rc = 0;
 	struct dp_display_private *dp;
+	struct dp_panel *dp_panel = panel;
 
 	if (!dp_display || !panel) {
 		DP_ERR("invalid input\n");
@@ -2716,9 +2717,14 @@ static int dp_display_enable(struct dp_display *dp_display, void *panel)
 
 	dp_display_state_add(DP_STATE_ENABLED);
 
-	if (dp_display->base_connector)
-		sde_encoder_set_bridge_enabled(dp_display->base_connector->encoder,
-				true);
+	struct drm_connector *conn = (dp_panel && dp_panel->connector) ?
+			dp_panel->connector : dp_display->base_connector;
+
+	if (conn && conn->encoder)
+		sde_encoder_set_bridge_enabled(conn->encoder, true);
+	else
+		DP_ERR("no encoder bound to connector, skip bridge enable\n");
+
 end:
 	mutex_unlock(&dp->session_lock);
 	SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_EXIT, dp->state, rc);
@@ -3020,9 +3026,11 @@ static int dp_display_unprepare(struct dp_display *dp_display, void *panel)
 	dp->aux->state &= ~DP_STATE_CTRL_POWERED_ON;
 	dp->aux->state |= DP_STATE_CTRL_POWERED_OFF;
 
-	if (dp_display->base_connector)
-		sde_encoder_set_bridge_enabled(dp_display->base_connector->encoder,
-				false);
+	struct drm_connector *conn = (dp_panel && dp_panel->connector) ?
+			dp_panel->connector : dp_display->base_connector;
+
+	if (conn && conn->encoder)
+		sde_encoder_set_bridge_enabled(conn->encoder, false);
 
 	complete_all(&dp->notification_comp);
 
