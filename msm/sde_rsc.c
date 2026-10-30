@@ -1757,7 +1757,6 @@ static int sde_rsc_probe(struct platform_device *pdev)
 		goto rsc_alloc_fail;
 	}
 
-	platform_set_drvdata(pdev, rsc);
 	rsc->dev = &pdev->dev;
 	of_property_read_u32(pdev->dev.of_node, "qcom,sde-rsc-version",
 								&rsc->version);
@@ -1859,6 +1858,13 @@ static int sde_rsc_probe(struct platform_device *pdev)
 	snprintf(name, MAX_RSC_CLIENT_NAME_LEN, "%s%d", "sde_rsc", counter);
 	_sde_rsc_init_debugfs(rsc, name);
 	counter++;
+
+	/*
+	 * msm_drm_component_dependency_check() treats a non-NULL drvdata as
+	 * "sde_rsc is ready". Set it only now, after rsc_prv_list[] is filled,
+	 * so that msm_drm cannot power up before sde_rsc_client_create() works.
+	 */
+	platform_set_drvdata(pdev, rsc);
 
 	ret = component_add(&pdev->dev, &sde_rsc_comp_ops);
 	if (ret)
