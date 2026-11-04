@@ -1157,7 +1157,7 @@ static void sde_fence_release(struct dma_fence *fence)
 		_sde_hw_fence_release(f);
 
 		kref_put(&f->ctx->kref, sde_fence_destroy);
-		kfree(f);
+		dma_fence_free(fence);
 	}
 }
 
