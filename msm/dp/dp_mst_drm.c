@@ -482,8 +482,7 @@ static int _dp_mst_compute_config(struct drm_atomic_state *state,
 #if (KERNEL_VERSION(6, 1, 0) <= LINUX_VERSION_CODE)
 	mst_state = to_drm_dp_mst_topology_state(mst->mst_mgr.base.state);
 
-	if (!mst_state->pbn_div)
-		mst_state->pbn_div = mst->dp_display->get_mst_pbn_div(mst->dp_display);
+	mst_state->pbn_div = mst->dp_display->get_mst_pbn_div(mst->dp_display);
 
 	rc = mst->mst_fw_cbs->atomic_find_time_slots(state, &mst->mst_mgr, c_conn->mst_port, pbn);
 	if (rc < 0) {
