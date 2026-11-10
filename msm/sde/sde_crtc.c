@@ -458,6 +458,12 @@ static int _sde_crtc_check_modeset_dnsc_blur(struct drm_crtc *crtc,
 	for (i = 0; i < cstate->num_connectors; i++) {
 		conn = cstate->connectors[i];
 		conn_state = drm_atomic_get_new_connector_state(crtc_state->state, conn);
+		if (!conn_state) {
+			SDE_DEBUG("no new connector state found for conn %d skipping\n",
+				conn->base.id);
+			continue;
+		}
+
 		sde_conn_state = to_sde_connector_state(conn_state);
 		msm_mode = &sde_conn_state->msm_mode;
 
@@ -1079,16 +1085,113 @@ static ssize_t retire_frame_event_show(struct device *device,
 			ktime_to_ns(sde_crtc->retire_frame_event_time));
 }
 
+static uint32_t _sde_crtc_get_connector_id(struct drm_crtc *crtc)
+{
+	struct drm_connector *conn;
+	struct drm_connector_list_iter conn_iter;
+	uint32_t conn_id = 0;
+
+	drm_connector_list_iter_begin(crtc->dev, &conn_iter);
+	drm_for_each_connector_iter(conn, &conn_iter) {
+		if (conn->state && conn->state->crtc == crtc &&
+				conn->connector_type != DRM_MODE_CONNECTOR_VIRTUAL) {
+			conn_id = conn->base.id;
+			break;
+		}
+	}
+	drm_connector_list_iter_end(&conn_iter);
+
+	return conn_id;
+}
+
+static ssize_t early_wakeup_store(struct device *device,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct drm_crtc *crtc;
+	struct sde_crtc *sde_crtc;
+	struct msm_drm_private *priv;
+	struct msm_kms *kms;
+	uint32_t connector_id;
+	uint32_t wakeup_hint;
+	int ret;
+
+	if (!device || !buf) {
+		SDE_ERROR("invalid input param(s)\n");
+		return -EAGAIN;
+	}
+
+	crtc = dev_get_drvdata(device);
+	if (!crtc)
+		return -EINVAL;
+
+	sde_crtc = to_sde_crtc(crtc);
+	priv = crtc->dev->dev_private;
+	if (!priv)
+		return -EINVAL;
+
+	ret = kstrtouint(buf, 0, &wakeup_hint);
+	if (ret) {
+		SDE_ERROR("crtc%d: invalid wakeup_hint value\n", DRMID(crtc));
+		return ret;
+	}
+
+	/* cache value regardless of wakeup_hint */
+	sde_crtc->early_wakeup_hint = wakeup_hint;
+
+	if (!wakeup_hint) {
+		SDE_DEBUG("crtc%d: wakeup_hint=0, no-op\n", DRMID(crtc));
+		return count;
+	}
+
+	connector_id = _sde_crtc_get_connector_id(crtc);
+	if (!connector_id) {
+		SDE_ERROR("crtc%d: no active connector\n", DRMID(crtc));
+		return -ENODEV;
+	}
+
+	SDE_EVT32(DRMID(crtc), connector_id, wakeup_hint);
+
+	kms = priv->kms;
+	if (kms && kms->funcs && kms->funcs->display_early_wakeup)
+		kms->funcs->display_early_wakeup(crtc->dev, connector_id);
+
+	sde_crtc->early_wakeup_hint = 0;
+
+	return count;
+}
+
+static ssize_t early_wakeup_show(struct device *device,
+		struct device_attribute *attr, char *buf)
+{
+	struct drm_crtc *crtc;
+	struct sde_crtc *sde_crtc;
+
+	if (!device || !buf) {
+		SDE_ERROR("invalid input param(s)\n");
+		return -EAGAIN;
+	}
+
+	crtc = dev_get_drvdata(device);
+	if (!crtc)
+		return -EINVAL;
+
+	sde_crtc = to_sde_crtc(crtc);
+
+	return scnprintf(buf, PAGE_SIZE, "%u\n", sde_crtc->early_wakeup_hint);
+}
+
 static DEVICE_ATTR_RO(vsync_event);
 static DEVICE_ATTR_RO(measured_fps);
 static DEVICE_ATTR_RW(fps_periodicity_ms);
 static DEVICE_ATTR_RO(retire_frame_event);
+static DEVICE_ATTR_RW(early_wakeup);
 
 static struct attribute *sde_crtc_dev_attrs[] = {
 	&dev_attr_vsync_event.attr,
 	&dev_attr_measured_fps.attr,
 	&dev_attr_fps_periodicity_ms.attr,
 	&dev_attr_retire_frame_event.attr,
+	&dev_attr_early_wakeup.attr,
 	NULL
 };
 
@@ -6832,6 +6935,36 @@ static void sde_crtc_power_event_cb(void *data, u32 event)
 	sde_crtc_handle_power_event(event, crtc);
 }
 
+void sde_crtc_register_power_event_cb(struct drm_crtc *crtc, bool enable)
+{
+	struct msm_drm_private *priv;
+	struct drm_encoder *encoder;
+	struct sde_crtc *sde_crtc;
+
+	if (!crtc || !crtc->dev || !crtc->dev->dev_private) {
+		SDE_ERROR("invalid params\n");
+		return;
+	}
+
+	sde_crtc = to_sde_crtc(crtc);
+
+	priv = crtc->dev->dev_private;
+	if (!IS_DISP_OP_HFI(priv->disp_op))
+		return;
+
+	drm_for_each_encoder_mask(encoder, crtc->dev, sde_crtc->cached_encoder_mask) {
+		if (sde_encoder_in_clone_mode(encoder))
+			continue;
+
+		if (enable)
+			sde_encoder_register_display_power_event_callback(encoder,
+					sde_crtc_power_event_cb, crtc);
+		else
+			sde_encoder_register_display_power_event_callback(encoder,
+					NULL, NULL);
+	}
+}
+
 static void _sde_crtc_reset(struct drm_crtc *crtc)
 {
 	struct sde_crtc *sde_crtc = to_sde_crtc(crtc);
@@ -6868,6 +7001,7 @@ static void sde_crtc_disable(struct drm_crtc *crtc)
 	enum sde_intf_mode intf_mode;
 	struct sde_hw_ctl *hw_ctl = NULL;
 	u32 encoder_mask = 0;
+
 	if (!crtc || !crtc->dev || !crtc->dev->dev_private || !crtc->state) {
 		SDE_ERROR("invalid crtc\n");
 		return;
@@ -7266,6 +7400,22 @@ static void sde_crtc_enable(struct drm_crtc *crtc,
 	sde_cp_crtc_enable(crtc);
 	/* update color processing on resume */
 	sde_cp_crtc_resume(crtc);
+
+	if (IS_DISP_OP_HFI(priv->disp_op) && sde_crtc->hw_events_ssr_recovery_pending) {
+		int marked_events, resynced_events;
+
+		marked_events = hfi_crtc_mark_hw_events_pending_from_user_events(sde_crtc);
+		resynced_events = hfi_crtc_try_resync_hw_events(sde_crtc);
+		if (resynced_events < 0) {
+			SDE_ERROR("crtc:%d failed to restore pending hw events marked:%d rc:%d\n",
+					DRMID(crtc), marked_events, resynced_events);
+		} else {
+			SDE_DEBUG("crtc:%d restored hw events on enable marked:%d resynced:%d\n",
+					DRMID(crtc), marked_events, resynced_events);
+		}
+
+		sde_crtc->hw_events_ssr_recovery_pending = hfi_crtc_has_pending_hw_events(sde_crtc);
+	}
 
 	mutex_unlock(&sde_crtc->crtc_lock);
 
