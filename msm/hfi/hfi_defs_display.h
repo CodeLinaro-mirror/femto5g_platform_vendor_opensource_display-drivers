@@ -278,6 +278,29 @@ struct hfi_display_prog_line_event_data {
 };
 
 /*
+ * struct hfi_display_dcs_cmd_error_data - payload for HFI_COMMAND_DISPLAY_EVENT_DCS_CMD_ERROR
+ * @flags:      Reserved flags for future use.
+ * @seq_no:     Failed DCS command sequence number, which was set by host as part of the
+ *              hfi_dsi_cmd_desc while sending the DCS command.
+ * @cmd_type:   DSI command type (MIPI data type byte).
+ * @cmd_index:  Index of the command within the command set.
+ * @error_code: Error code reported by DCP firmware (negative errno convention).
+ * @ts_hi:      Upper 32 bits of the DCP firmware timestamp at error time.
+ * @ts_lo:      Lower 32 bits of the DCP firmware timestamp at error time.
+ * @reserved:   Reserved array for future use.
+ */
+struct hfi_display_dcs_cmd_error_data {
+	u32 flags;
+	u32 seq_no;
+	u32 cmd_type;
+	u32 cmd_index;
+	u32 error_code;
+	u32 ts_hi;
+	u32 ts_lo;
+	u32 reserved[3];
+};
+
+/*
  * @enum hfi_display_idle_timer_control
  * @brief Enum to control idle timer.
  *
@@ -289,12 +312,15 @@ struct hfi_display_prog_line_event_data {
  *   Block the idle timer from expiring
  * @var HFI_UNBLOCK_TIMER
  *   Unblock the idle timer from expiring
+ * @var HFI_IMMEDIATE
+ *   Notify FW to immediately expire the idle timer
  */
 enum hfi_display_idle_timer_control {
 	HFI_DEFAULT          = 0x0,
 	HFI_WAKEUP           = 0x1,
 	HFI_BLOCK_TIMER      = 0x2,
 	HFI_UNBLOCK_TIMER    = 0x3,
+	HFI_IMMEDIATE        = 0x4,
 };
 
 /*
@@ -348,6 +374,8 @@ enum hfi_display_idle_timer_control {
  *   EVENT ID for AIQE COPR.
  * @HFI_EVENT_PROG_LINE_INTR:
  *     Event ID for Program Line Interrupt.
+ * @HFI_EVENT_DCS_CMD_ERROR:
+ *     Event ID for DCS command transfer error reported by DCP firmware.
  */
 enum hfi_display_event_id {
 	HFI_EVENT_VSYNC               = 0x1,
@@ -375,6 +403,7 @@ enum hfi_display_event_id {
 	HFI_EVENT_HDCP_FEATURE_SUPPORTED = 0x17,
 	HFI_EVENT_AIQE_COPR           = 0x18,
 	HFI_EVENT_PROG_LINE_INTR      = 0x19,
+	HFI_EVENT_DCS_CMD_ERROR       = 0x1a,
 };
 
 /*
@@ -491,7 +520,9 @@ struct hfi_display_mode_info {
  * @ctrl_flags       :  CTRL flags.
  * @last_command     :  Is last DCS command.
  * @post_wait_ms     :  Wait time in milliseconds.
- * @reserved1        :  Reserved for future use.
+ * @seq_no           :  Monotonically increasing sequence number of the DCS command set by host.
+ *                      In case of error, this will be returned as part of HFI_EVENT_DCS_CMD_ERROR
+ *                      event.
  * @reserved2        :  Reserved for future use.
  */
 struct hfi_dsi_cmd_desc {
@@ -517,8 +548,9 @@ struct hfi_dsi_cmd_desc {
 	u32 last_command;
 	u32 post_wait_ms;
 
+	u32 seq_no;
+
 	/* Reserved for future use */
-	u32 reserved1;
 	u32 reserved2;
 };
 
@@ -533,7 +565,8 @@ struct hfi_dsi_cmd_desc {
  * @state     : Command state (LP/HS mode). Mirrors enum dsi_cmd_set_state:
  *              0 = DSI_CMD_SET_STATE_LP (low power),
  *              1 = DSI_CMD_SET_STATE_HS (high speed).
- * @reserved1 : Reserved for future use.
+ * @seq_no    :  Monotonically increasing sequence number of the DCS command set by host.
+ *               In case of error, this will be returned as part of HFI_EVENT_DCS_CMD_ERROR event.
  * @reserved2 : Reserved for future use.
  * @cmds      : Flexible array of DCS command descriptors; @count entries
  *              of struct hfi_dsi_cmd_desc immediately follow this header
@@ -547,7 +580,7 @@ struct hfi_dsi_cmd_desc_set {
 	u32 type;
 	u32 count;
 	u32 state;
-	u32 reserved1; /* Reserved for future use */
+	u32 seq_no;
 	u32 reserved2; /* Reserved for future use */
 	struct hfi_dsi_cmd_desc cmds[];
 };
@@ -1139,6 +1172,82 @@ struct hfi_dnsc_cfg {
 	u32 flags;
 	u32 dst_width;
 	u32 dst_height;
+};
+
+/*
+ * @enum hfi_privacy_mode
+ * @brief HFI wire values for the privacy layer operating mode.
+ *        The mode field is always payload[0] and DCP uses it to determine
+ *        the per-region field count:
+ *          LAYER_MODE: 5 fields per region (no index)
+ *          AREA_MODE:  6 fields per region (index present as first field)
+ *
+ * @var HFI_PRIVACY_LAYER_MODE
+ *   V1: single packed DCS command carrying all privacy regions.
+ *   Per-region wire layout: (left, top, right, bottom, corner_radius)
+ * @var HFI_PRIVACY_AREA_MODE
+ *   V2: independent hardware regions (R0/R1/R2), each driven by a
+ *       separate MIPI command sequence.
+ *   Per-region wire layout: (index, left, top, right, bottom, corner_radius)
+ */
+enum hfi_privacy_mode {
+	HFI_PRIVACY_LAYER_MODE = 1,
+	HFI_PRIVACY_AREA_MODE  = 2,
+};
+
+/*
+ * HFI_SLICE_CFG_OUTPUT_FENCE_REUSABLE - Flag indicating the output fence
+ *                                       is reusable.
+ */
+#define HFI_SLICE_CFG_OUTPUT_FENCE_REUSABLE  (1 << 0)
+
+/*
+ * struct hfi_slice_cfg - Per-slice configuration carrying the slice height
+ *                        and fence handles. One instance of this structure
+ *                        is sent for each slice in the
+ *                        HFI_PROPERTY_DISPLAY_SLICE_CFG payload. DCP waits on
+ *                        @input_fence before processing the slice and
+ *                        signals @output_fence when processing of that
+ *                        slice is complete.
+ * @slice_height : Height of this slice in lines.
+ * @input_fence  : Input fence handle for this slice. DCP waits on this
+ *                 fence before processing the slice.
+ * @output_fence : Output fence handle for this slice. DCP signals this
+ *                 fence when processing of the slice is complete.
+ * @flags        : Fence flags. Set HFI_SLICE_CFG_OUTPUT_FENCE_REUSABLE to
+ *                 indicate the output fence is reusable.
+ */
+struct hfi_slice_cfg {
+	u32 slice_height;
+	u32 input_fence;
+	u32 output_fence;
+	u32 flags;
+};
+
+/*
+ * struct hfi_slice_cfg_payload - Full payload for
+ *                                HFI_PROPERTY_DISPLAY_SLICE_CFG. The host
+ *                                sends this as the property value.
+ *                                @num_slices entries of struct hfi_slice_cfg
+ *                                immediately follow in memory via the
+ *                                flexible array member @slices. The total
+ *                                wire size in dwords is:
+ *                                (sizeof(struct hfi_slice_cfg_payload) +
+ *                                 num_slices * sizeof(struct hfi_slice_cfg)) / sizeof(u32)
+ *                                which equals (2 + num_slices * 4) and must
+ *                                match the dsize field encoded in bits 24-31
+ *                                of the property key.
+ * @num_slices : Number of slices per vsync period.
+ * @reserved   : Reserved for future use; must be zero.
+ * @slices     : Variable-length array of per-slice configurations.
+ *               Contains @num_slices entries of struct hfi_slice_cfg.
+ *               sizeof(struct hfi_slice_cfg_payload) does not include
+ *               this array.
+ */
+struct hfi_slice_cfg_payload {
+	u32 num_slices;
+	u32 reserved;
+	struct hfi_slice_cfg slices[];
 };
 
 #endif // __H_HFI_DEFS_DISPLAY_H__

@@ -13,6 +13,7 @@
 #include <linux/kthread.h>
 #include <linux/spinlock.h>
 #include <linux/scatterlist.h>
+#include <linux/wait.h>
 #if IS_ENABLED(CONFIG_MDSS_HFI_ADAPTER)
 #include "hfi_pack_unpack_common.h"
 #if IS_ENABLED(CONFIG_QTI_HFI_CORE)
@@ -96,6 +97,7 @@ struct callback_work {
  * @packet_id_lock: Lock for packet id
  * @hfi_adapter_cmd_buf_list_lock:Lock for cmd_buf list
  * @ssr_in_progress: atomic member storing current ssr status
+ * @cmd_buf_wq: wait queue for blocking cmd buf senders until ack or SSR
  */
 struct hfi_adapter_t {
 	u32  sde_or_vm_instance;
@@ -119,6 +121,7 @@ struct hfi_adapter_t {
 	spinlock_t packet_id_lock;
 	struct mutex hfi_adapter_cmd_buf_list_lock;
 	atomic_t ssr_in_progress;
+	wait_queue_head_t cmd_buf_wq;
 
 	/* Shutdown coordination */
 	atomic_t shutdown_in_progress;
@@ -241,7 +244,7 @@ struct hfi_buffer_pool {
  * listener of each packet while unpacking HFI command buffer.
  */
 struct hfi_prop_listener {
-	void (*hfi_prop_handler)(u32 obj_id, u32 cmd_id, void *payload, u32 size,
+	void (*hfi_prop_handler)(struct hfi_packet_info *packet_info,
 			struct hfi_prop_listener *listener);
 };
 
@@ -530,6 +533,17 @@ size_t hfi_adapter_get_shared_mem_allocated_size(struct hfi_client_t *ctx,
  */
 int hfi_adapter_unmap_iova(struct hfi_client_t *ctx, unsigned long iova, size_t size);
 
+/**
+ * hfi_adapter_handle_hibernation_entry - API to handle hibernation entry at hfi adapter
+ * @hfi_client: pointer to hfi client structure
+ */
+int hfi_adapter_handle_hibernation_entry(struct hfi_client_t *hfi_client);
+
+/**
+ * hfi_adapter_handle_hibernation_exit - API to handle hibernation exit at hfi adapter
+ */
+int hfi_adapter_handle_hibernation_exit(void);
+
 #else
 
 static inline struct hfi_adapter_t *hfi_adapter_init(int instance)
@@ -655,6 +669,16 @@ static inline size_t hfi_adapter_get_shared_mem_allocated_size(
 }
 
 static inline int hfi_adapter_unmap_iova(struct hfi_client_t *ctx, unsigned long iova, size_t size)
+{
+	return 0;
+}
+
+static inline int hfi_adapter_handle_hibernation_entry(struct hfi_client_t *hfi_client)
+{
+	return 0;
+}
+
+static inline int hfi_adapter_handle_hibernation_exit(void)
 {
 	return 0;
 }

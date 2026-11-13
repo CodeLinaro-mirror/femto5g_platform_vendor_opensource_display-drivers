@@ -7,6 +7,7 @@
 
 #include "hfi_catalog.h"
 #include "hfi_connector.h"
+#include "hfi_encoder.h"
 #include "hfi_kms.h"
 #include "hfi_wb.h"
 #include "hfi_crtc.h"
@@ -49,6 +50,7 @@ struct base_prop_lookup hfi_connector_base_props_map[] = {
 	{ CONNECTOR_PROP_USECASE_IDX, HFI_PROPERTY_DISPLAY_VRR_FRAME_PARAMS },
 	{ CONNECTOR_PROP_EPT, HFI_PROPERTY_DISPLAY_EPT },
 	{ CONNECTOR_PROP_VSYNC_OFFSET, HFI_PROPERTY_DISPLAY_VSYNC_OFFSET },
+	{ CONNECTOR_PROP_GMU_REPROJ_NUM_SLICES, HFI_PROPERTY_DISPLAY_SLICE_CFG },
 
 	// wb specific properties
 	{ CONNECTOR_PROP_PP_CWB_DITHER, HFI_PROPERTY_DISPLAY_WB_CWB_DITHER },
@@ -259,6 +261,104 @@ static int _hfi_connector_config_custom_wd_te(struct sde_connector *conn,
 	return 0;
 }
 
+static int _hfi_connector_add_privacy_layer(struct sde_connector *conn,
+		struct sde_connector_state *old_cstate,
+		struct hfi_util_u32_prop_helper *prop_collector)
+{
+	struct sde_connector_state *c_state = (struct sde_connector_state *)old_cstate;
+	struct sde_drm_privacy_layer_v2 *privacy_v2 = &c_state->privacy_v2;
+	struct sde_drm_privacy_layer_v1 *privacy_v1 = &c_state->privacy_v1;
+	/* privacy_v2->mode follows enum PrivacyRegionMode (dsi_panel.h):
+	 * LAYER_MODE=1, AREA_MODE=2. HFI_PRIVACY_AREA_MODE has the same value (2).
+	 */
+	bool area_mode = (privacy_v2->mode == HFI_PRIVACY_AREA_MODE);
+	/* LAYER_MODE: 5 fields/region (left, top, right, bottom, corner_radius)
+	 * AREA_MODE:  6 fields/region (index, left, top, right, bottom, corner_radius)
+	 */
+	u32 fields_per_region = area_mode ? 6 : 5;
+	u32 *payload = NULL;
+	u32 payload_size, no_of_layers = area_mode ?
+		privacy_v2->no_of_layers : privacy_v1->no_of_layers;
+	int i, ret = 0;
+
+	payload_size = (4 + no_of_layers * fields_per_region) * sizeof(u32);
+	payload = kzalloc(payload_size, GFP_KERNEL);
+	if (!payload)
+		return -ENOMEM;
+
+	payload[0] = area_mode ? HFI_PRIVACY_AREA_MODE : HFI_PRIVACY_LAYER_MODE;
+	payload[1] = no_of_layers;
+	payload[2] = 0; /* reserved1 */
+	payload[3] = 0; /* reserved2 */
+
+	for (i = 0; i < no_of_layers; i++) {
+		u32 off = 4 + i * fields_per_region;
+
+		if (area_mode) {
+			struct sde_privacy_v2 *region = &privacy_v2->privacy_list[i];
+
+			payload[off++] = region->index;
+			payload[off + 0] = region->left;
+			payload[off + 1] = region->top;
+			payload[off + 2] = region->right;
+			payload[off + 3] = region->bottom;
+			payload[off + 4] = region->corner_radius;
+		} else {
+			struct sde_privacy *region = &privacy_v1->privacy_list[i];
+
+			payload[off + 0] = region->left;
+			payload[off + 1] = region->top;
+			payload[off + 2] = region->right;
+			payload[off + 3] = region->bottom;
+			payload[off + 4] = region->corner_radius;
+		}
+	}
+
+	ret = hfi_util_u32_prop_helper_add_prop(prop_collector,
+			HFI_PROPERTY_DISPLAY_PRIVACY_LAYER,
+			HFI_VAL_U32_ARRAY, payload, payload_size);
+
+	SDE_EVT32(payload[0], no_of_layers, ret);
+
+	kfree(payload);
+	return ret;
+}
+
+static int _hfi_connector_add_slice_cfg(struct sde_connector *conn,
+		struct sde_connector_state *old_cstate,
+		struct hfi_util_u32_prop_helper *prop_collector)
+{
+	struct hfi_slice_cfg_payload *payload = NULL;
+	u32 payload_size, num_slices;
+	int ret = 0;
+
+	num_slices = sde_connector_get_property(&old_cstate->base,
+			CONNECTOR_PROP_GMU_REPROJ_NUM_SLICES);
+
+	payload_size = struct_size(payload, slices, num_slices);
+	payload = kzalloc(payload_size, GFP_KERNEL);
+	if (!payload)
+		return -ENOMEM;
+
+	payload->num_slices = num_slices;
+
+	/*
+	 * The slice cfg interface is extended for future use to carry the
+	 * per-slice height, input fence, output fence and fence flags. These
+	 * are not needed for now, so each struct hfi_slice_cfg entry in
+	 * slices[] is left as 0.
+	 */
+
+	ret = hfi_util_u32_prop_helper_add_prop(prop_collector,
+			HFI_PROPERTY_DISPLAY_SLICE_CFG,
+			HFI_VAL_U32_ARRAY, payload, payload_size);
+
+	SDE_EVT32(num_slices, payload_size, ret);
+
+	kfree(payload);
+	return ret;
+}
+
 static int _hfi_connector_add_base_prop_helper(u32 hfi_prop, struct sde_connector *conn,
 		struct sde_connector_state *old_cstate,
 		struct hfi_util_u32_prop_helper *prop_collector)
@@ -305,6 +405,9 @@ static int _hfi_connector_add_base_prop_helper(u32 hfi_prop, struct sde_connecto
 		val = sde_connector_get_property(&old_cstate->base, CONNECTOR_PROP_WB_ROT_TYPE);
 		ret = hfi_util_u32_prop_helper_add_prop_by_obj(prop_collector,
 			hfi_prop, conn->base.base.id, HFI_VAL_U32, &val, sizeof(u32));
+		break;
+	case HFI_PROPERTY_DISPLAY_SLICE_CFG:
+		ret = _hfi_connector_add_slice_cfg(conn, old_cstate, prop_collector);
 		break;
 	case HFI_PROPERTY_DISPLAY_BRIGHTNESS:
 		if (conn->bl_dirty_change) {
@@ -358,6 +461,9 @@ static int _hfi_connector_add_base_prop_helper(u32 hfi_prop, struct sde_connecto
 	case HFI_PROPERTY_DISPLAY_CUSTOM_WD_TE:
 		ret = _hfi_connector_config_custom_wd_te(conn, prop_collector, hfi_prop);
 		break;
+	case HFI_PROPERTY_DISPLAY_PRIVACY_LAYER:
+		ret = _hfi_connector_add_privacy_layer(conn, old_cstate, prop_collector);
+		break;
 	default:
 		HFI_ERROR_CONN(hfi_conn, "failed to send HFI commands\n");
 		return -EINVAL;
@@ -373,8 +479,8 @@ static int _hfi_connector_add_base_prop_helper(u32 hfi_prop, struct sde_connecto
 }
 
 /**
- * hfi_connector_populate_custom_kv_setter_props:  this is for all basic payloads.
- * Collects all listed props into a linear memory and voids memcopy of value by value at adapeter
+ * _hfi_connector_set_props_base: this is for all basic payloads. Collects all
+ * listed props into a linear memory and voids memcopy of value by value at adapeter
  */
 static int _hfi_connector_set_props_base(struct sde_connector *conn, u32 disp_id,
 		struct sde_connector_state *old_cstate, struct hfi_cmdbuf_t *cmd_buf)
@@ -382,10 +488,32 @@ static int _hfi_connector_set_props_base(struct sde_connector *conn, u32 disp_id
 	u32 drm_prop, hfi_prop;
 	int i, ret = 0;
 	struct hfi_connector *hfi_conn = to_hfi_connector(conn);
+	struct sde_kms *sde_kms;
+	struct msm_kms *msm_kms;
+	bool is_cont_splash = false;
 
 	if (!hfi_conn || !hfi_conn->base_props) {
 		SDE_ERROR("invalid connector\n");
 		return -EINVAL;
+	}
+
+	sde_kms = sde_connector_get_kms(&conn->base);
+	if (!sde_kms)
+		return -EINVAL;
+
+	msm_kms = &sde_kms->base;
+	if (msm_kms->funcs && msm_kms->funcs->check_for_splash)
+		is_cont_splash = msm_kms->funcs->check_for_splash(msm_kms);
+
+	if (test_bit(SDE_FEATURE_GMU_REPROJ, sde_kms->catalog->features) &&
+			sde_connector_property_is_dirty(old_cstate,
+			CONN_PROP_GMU_DCP_INTF_MEM) && conn->gmu_dcp_iova) {
+		ret = hfi_kms_send_hfi_subsystem_config(to_hfi_kms(sde_kms),
+				old_cstate->base.crtc, disp_id,
+				HFI_SUBSYSTEM_TYPE_GMU, conn->gmu_dcp_iova,
+				conn->gmu_dcp_size);
+		if (ret)
+			return ret;
 	}
 
 	mutex_lock(&hfi_conn->hfi_lock);
@@ -399,6 +527,11 @@ static int _hfi_connector_set_props_base(struct sde_connector *conn, u32 disp_id
 		_hfi_connector_add_base_prop_helper(HFI_PROPERTY_DISPLAY_CUSTOM_WD_TE,
 			conn, old_cstate, hfi_conn->base_props);
 
+	if (sde_connector_property_is_dirty(old_cstate, CONNECTOR_PROP_PRIVACY_LAYER_V1) ||
+		sde_connector_property_is_dirty(old_cstate, CONNECTOR_PROP_PRIVACY_LAYER_V2))
+		_hfi_connector_add_base_prop_helper(HFI_PROPERTY_DISPLAY_PRIVACY_LAYER,
+			conn, old_cstate, hfi_conn->base_props);
+
 	/* append msm properties */
 	for (i = 0; i < ARRAY_SIZE(hfi_connector_base_props_map); i++) {
 		drm_prop = hfi_connector_base_props_map[i].drm_prop;
@@ -410,6 +543,10 @@ static int _hfi_connector_set_props_base(struct sde_connector *conn, u32 disp_id
 		_hfi_connector_add_base_prop_helper(hfi_prop, conn, old_cstate,
 				 hfi_conn->base_props);
 	}
+
+	if (is_cont_splash)
+		sde_connector_add_autorefresh(HFI_PROPERTY_DISPLAY_AUTOREFRESH_CFG,
+				conn, old_cstate, is_cont_splash, hfi_conn->base_props);
 
 	if (!hfi_util_u32_prop_helper_prop_count(hfi_conn->base_props))
 		goto end;
@@ -449,22 +586,12 @@ static int hfi_connector_populate_custom_kv_setter_props(struct sde_connector *c
 	struct hfi_prop_map *setter;
 	int i, ret = 0;
 	struct hfi_connector *hfi_conn = to_hfi_connector(conn);
-	struct sde_kms *sde_kms;
-	struct msm_kms *msm_kms;
 	u32 kv_count;
-	bool is_cont_splash = false;
 
 	if (!hfi_conn || !old_cstate || !cmd_buf) {
 		SDE_ERROR("invalid connector\n");
 		return -EINVAL;
 	}
-
-	sde_kms = sde_connector_get_kms(&conn->base);
-	if (!sde_kms)
-		return -EINVAL;
-	msm_kms = &sde_kms->base;
-	if (!msm_kms)
-		return -EINVAL;
 
 	mutex_lock(&hfi_conn->hfi_lock);
 	hfi_util_kv_helper_reset(hfi_conn->kv_props);
@@ -479,14 +606,6 @@ static int hfi_connector_populate_custom_kv_setter_props(struct sde_connector *c
 		if (setter->add_hfi_prop)
 			setter->add_hfi_prop(setter->hfi_prop, conn, old_cstate, cmd_buf);
 	}
-
-	/* Check continuous splash HFI for autorefresh disable */
-	if (msm_kms->funcs && msm_kms->funcs->check_for_splash)
-		is_cont_splash = msm_kms->funcs->check_for_splash(msm_kms);
-
-	if (is_cont_splash)
-		sde_connector_add_autorefresh(HFI_PROPERTY_DISPLAY_AUTOREFRESH_CFG,
-				conn, old_cstate, is_cont_splash, hfi_conn->base_props);
 
 	kv_count = hfi_util_kv_helper_get_count(hfi_conn->kv_props);
 	if (!kv_count)
@@ -1057,8 +1176,175 @@ void hfi_connector_set_esd_recovery_pending(struct sde_connector *c_conn)
 
 void hfi_connector_report_panel_dead(struct sde_connector *c_conn, bool skip_pre_kickoff)
 {
+	struct drm_encoder *drm_enc;
+	struct sde_encoder_virt *sde_enc;
+	struct hfi_encoder *hfi_enc;
+
 	if (!c_conn || !c_conn->display)
 		return;
 
+	drm_enc = c_conn->encoder;
+	if (!drm_enc)
+		goto end;
+
+	sde_enc = to_sde_encoder_virt(drm_enc);
+	if (!sde_enc)
+		goto end;
+
+	hfi_enc = to_hfi_encoder(sde_enc);
+	if (!hfi_enc)
+		goto end;
+
+	wake_up_all(&hfi_enc->pending_kickoff_wq);
+
+end:
 	sde_connector_report_panel_dead(c_conn, skip_pre_kickoff);
 }
+
+#if IS_ENABLED(CONFIG_QTI_HFI_CORE)
+void hfi_connector_cleanup_gmu_dcp_fb(struct sde_connector *c_conn)
+{
+	struct sde_kms *sde_kms;
+	struct msm_gem_address_space *aspace;
+	struct drm_gem_object *gem_obj;
+	int ret;
+
+	if (!c_conn || !c_conn->gmu_dcp_fb)
+		return;
+
+	sde_kms = sde_connector_get_kms(&c_conn->base);
+	if (!sde_kms) {
+		HFI_ERROR_CONN(c_conn->hfi_conn, "failed to get sde_kms for gmu dcp cleanup\n");
+		return;
+	}
+	aspace = sde_kms->aspace[SDE_IOMMU_DOMAIN_UNSECURE];
+
+	if (c_conn->gmu_dcp_iova) {
+		SDE_EVT32(DRMID(&c_conn->base), c_conn->gmu_dcp_iova,
+				c_conn->gmu_dcp_size);
+		ret = hfi_adapter_unmap_sg_table(&to_hfi_kms(sde_kms)->hfi_client,
+				c_conn->gmu_dcp_iova, c_conn->gmu_dcp_size);
+		if (ret)
+			HFI_ERROR_CONN(c_conn->hfi_conn,
+			"failed to unmap gmu dcp iova, ret:%d\n", ret);
+		c_conn->gmu_dcp_iova = 0;
+		c_conn->gmu_dcp_size = 0;
+	}
+
+	gem_obj = msm_framebuffer_bo(c_conn->gmu_dcp_fb, 0);
+	if (!IS_ERR_OR_NULL(gem_obj))
+		msm_gem_put_vaddr(gem_obj);
+
+	msm_framebuffer_cleanup(c_conn->gmu_dcp_fb, aspace);
+	drm_framebuffer_put(c_conn->gmu_dcp_fb);
+	c_conn->gmu_dcp_fb = NULL;
+}
+
+void hfi_connector_set_gmu_dcp_intf_mem(struct drm_connector *connector, uint64_t val)
+{
+	struct sde_connector *c_conn;
+	struct sde_kms *sde_kms;
+	struct msm_gem_address_space *aspace;
+	struct hfi_shared_addr_map addr_map = {0};
+	struct drm_gem_object *gem_obj;
+	struct msm_gem_object *msm_obj;
+	void *cpu_va = NULL;
+	dma_addr_t phys_addr;
+	struct page **pages;
+	int npages, ret;
+
+	if (!connector)
+		return;
+
+	c_conn = to_sde_connector(connector);
+
+	hfi_connector_cleanup_gmu_dcp_fb(c_conn);
+
+	if (!val)
+		return;
+
+	sde_kms = sde_connector_get_kms(connector);
+	if (!sde_kms) {
+		HFI_ERROR_CONN(c_conn->hfi_conn, "failed to get sde_kms\n");
+		return;
+	}
+	aspace = sde_kms->aspace[SDE_IOMMU_DOMAIN_UNSECURE];
+
+	c_conn->gmu_dcp_fb = drm_framebuffer_lookup(connector->dev, NULL, val);
+	if (!c_conn->gmu_dcp_fb) {
+		HFI_ERROR_CONN(c_conn->hfi_conn,
+			"failed to lookup gmu dcp framebuffer id:%llu\n", val);
+		return;
+	}
+
+	ret = msm_framebuffer_prepare(c_conn->gmu_dcp_fb, aspace);
+	if (ret) {
+		HFI_ERROR_CONN(c_conn->hfi_conn,
+			"failed to prepare gmu dcp framebuffer, ret:%d\n", ret);
+		goto cleanup_prepare;
+	}
+
+	gem_obj = msm_framebuffer_bo(c_conn->gmu_dcp_fb, 0);
+	if (IS_ERR_OR_NULL(gem_obj)) {
+		HFI_ERROR_CONN(c_conn->hfi_conn,
+			"failed to get gem object from gmu dcp framebuffer\n");
+		goto cleanup_prepare;
+	}
+
+	msm_obj = to_msm_bo(gem_obj);
+	npages = gem_obj->size >> PAGE_SHIFT;
+	HFI_DEBUG_CONN(c_conn->hfi_conn, "gmu dcp gem size:%zu pages:%d\n", gem_obj->size, npages);
+
+	pages = msm_gem_get_pages(gem_obj);
+	if (IS_ERR(pages)) {
+		HFI_ERROR_CONN(c_conn->hfi_conn, "msm_gem_get_pages for gmu dcp failed, ret:%ld\n",
+				PTR_ERR(pages));
+		goto cleanup_prepare;
+	}
+
+	cpu_va = msm_gem_get_vaddr(gem_obj);
+	if (IS_ERR_OR_NULL(cpu_va)) {
+		HFI_ERROR_CONN(c_conn->hfi_conn, "failed to get cpu VA from gmu dcp gem object\n");
+		goto cleanup_prepare;
+	}
+
+	phys_addr = msm_framebuffer_phys(c_conn->gmu_dcp_fb, 0);
+
+	addr_map.alloc_info.phy_addr = phys_addr;
+	addr_map.alloc_info.size_allocated = c_conn->gmu_dcp_fb->obj[0]->size;
+	addr_map.alloc_info.cpu_va = cpu_va;
+	addr_map.alloc_info.mapped_iova = 0;
+	addr_map.size = c_conn->gmu_dcp_fb->obj[0]->size;
+
+	ret = hfi_adapter_map_sg_table(&to_hfi_kms(sde_kms)->hfi_client, msm_obj->sgt,
+			&addr_map);
+	if (ret) {
+		HFI_ERROR_CONN(c_conn->hfi_conn,
+			"failed to map gmu dcp sg table to iova, ret:%d\n", ret);
+		goto cleanup_vaddr;
+	}
+
+	HFI_DEBUG_CONN(c_conn->hfi_conn, "gmu dcp buffer mapped to FW iova=0x%lx\n",
+			addr_map.remote_addr);
+	c_conn->gmu_dcp_iova = addr_map.remote_addr;
+	c_conn->gmu_dcp_size = addr_map.aligned_size;
+	SDE_EVT32(DRMID(&c_conn->base), c_conn->gmu_dcp_iova,
+			c_conn->gmu_dcp_size);
+	return;
+
+cleanup_vaddr:
+	msm_gem_put_vaddr(gem_obj);
+cleanup_prepare:
+	msm_framebuffer_cleanup(c_conn->gmu_dcp_fb, aspace);
+	drm_framebuffer_put(c_conn->gmu_dcp_fb);
+	c_conn->gmu_dcp_fb = NULL;
+}
+#else
+void hfi_connector_cleanup_gmu_dcp_fb(struct sde_connector *c_conn)
+{
+}
+
+void hfi_connector_set_gmu_dcp_intf_mem(struct drm_connector *connector, uint64_t val)
+{
+}
+#endif /* CONFIG_QTI_HFI_CORE */

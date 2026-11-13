@@ -88,6 +88,16 @@ else
 endif
 endif
 
+ifeq ($(CONFIG_ARCH_HONU), y)
+ifeq ($(CONFIG_ARCH_QTI_VM), y)
+	include $(DISPLAY_ROOT)/config/gki_honudisptui.conf
+	LINUX_INC += -include $(DISPLAY_ROOT)/config/gki_honudisptuiconf.h
+else
+	include $(DISPLAY_ROOT)/config/gki_honudisp.conf
+	LINUX_INC += -include $(DISPLAY_ROOT)/config/gki_honudispconf.h
+endif
+endif
+
 ifeq ($(CONFIG_ARCH_MONACO), y)
 	include $(DISPLAY_ROOT)/config/gki_monacodisp.conf
 	LINUX_INC += -include $(DISPLAY_ROOT)/config/gki_monacodispconf.h
@@ -168,6 +178,7 @@ endif
 
 KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/vendor/qcom/opensource/display-drivers/hdcp/Module.symvers
 KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/vendor/qcom/opensource/display-drivers/msm/Module.symvers
+KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/kernel_platform/soc-repo/drivers/soc/qcom/Module.symvers
 
 ifeq ($(call cc-option-yn, -Wheader-guard),y)
 EXTRA_CFLAGS += -Wheader-guard
@@ -252,7 +263,8 @@ msm_drm-$(CONFIG_DRM_MSM_DP) += dp/dp_altmode.o \
 msm_drm-$(CONFIG_DRM_MSM_DP_HFI) += dp/hfi/dp_mgr_hfi.o \
 				    dp/hfi/dp_hfi.o \
 				    dp/hfi/dp_debug_client_hfi.o \
-				    dp/hfi/dp_hfi_audio.o
+				    dp/hfi/dp_hfi_audio.o \
+				    dp/hfi/dp_hdcp.o
 
 msm_drm-$(CONFIG_DRM_MSM_DP_MST) += dp/dp_mst_drm.o
 
@@ -387,6 +399,8 @@ msm_drm-$(CONFIG_MDSS_HFI) += hfi/hfi_utils.o \
 				 dsi/hfi/dsi_display_hfi.o \
 				 dsi/hfi/dsi_hfi.o \
 				 sde/hfi/hfi_wb.o
+
+msm_drm-$(CONFIG_DSI_PANEL_I2C) += dsi/dsi_panel_i2c.o
 
 msm_drm-$(CONFIG_DSI_PARSER) += dsi/dsi_parser.o
 

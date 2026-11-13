@@ -28,6 +28,7 @@
 #include "hfi_adapter.h"
 #include "dp_mgr.h"
 #include "dp_mgr_hfi.h"
+#include "dp_aux_hfi.h"
 #include "hfi_defs_display.h"
 #include "dp_altmode.h"
 
@@ -37,7 +38,7 @@
 struct dp_hfi_response_data {
 	u32 state;
 	u32 bw_code;
-	u8 dpcd_data[256];
+	u8 dpcd_data[HFI_DP_AUX_MAX_BUF_SZ];
 	u32 dpcd_size;
 	struct hfi_dp_crc_info crc_data;
 	u32 misr_values[8];
@@ -65,6 +66,10 @@ struct dp_debug_client_hfi_priv {
 	struct hfi_shared_addr_map *edid_addr_map[MAX_DP_MST_STREAMS];
 	struct hfi_shared_addr_map *info_addr_map;
 	struct drm_connector *mst_conn;
+
+	/* dpcd_ctrl last-read result */
+	u8 dpcd_ctrl_buf[HFI_DP_AUX_MAX_BUF_SZ];
+	u32 dpcd_ctrl_len;
 };
 
 /* Helper function to check buffer overflow */
@@ -441,17 +446,32 @@ static void dp_debug_hfi_destroy_client(struct dp_debug_client_hfi_priv *priv)
 }
 
 /* HFI response handler for DP simulation read commands */
-static void dp_debug_hfi_response_handler(u32 obj_id, u32 cmd_id, void *payload,
-		u32 payload_size, struct hfi_prop_listener *listener)
+static void dp_debug_hfi_response_handler(struct hfi_packet_info *packet_info,
+		struct hfi_prop_listener *listener)
 {
 	struct dp_debug_client_hfi_priv *priv;
-	u32 *payload_ptr = payload;
+	u32 obj_id;
+	u32 cmd_id;
+	void *payload;
+	u32 payload_size;
+	u32 *payload_ptr;
 	u32 num_misr;
+
+	if (!packet_info) {
+		DP_ERR("Invalid packet_info\n");
+		return;
+	}
 
 	if (!listener) {
 		DP_ERR("Invalid listener\n");
 		return;
 	}
+
+	obj_id = packet_info->id;
+	cmd_id = packet_info->cmd;
+	payload = packet_info->payload_ptr;
+	payload_size = packet_info->payload_size;
+	payload_ptr = payload;
 
 	/* Use container_of to get back to the parent structure, just like dp_hfi.c does */
 	priv = container_of(listener, struct dp_debug_client_hfi_priv, hfi_cb_obj);
@@ -691,7 +711,7 @@ static int dp_debug_client_hfi_read_dpcd(struct dp_debug_client *client,
 	struct dp_debug_client_hfi_priv *priv;
 	struct hfi_client_t *hfi_client;
 	struct hfi_shared_addr_map *dpcd_addr_map = NULL;
-	struct hfi_dp_dpcd_request dpcd_request;
+	struct hfi_dp_aux_request dpcd_request;
 	int rc;
 	u32 actual_size = 0;
 	u8 *dpcd_data;
@@ -717,10 +737,11 @@ static int dp_debug_client_hfi_read_dpcd(struct dp_debug_client *client,
 		dpcd_addr_map->size);
 
 	/* Prepare command payload with buffer address for DCP to write to */
+	dpcd_request.flags = 0 /* Native transaction*/;
 	dpcd_request.buffer.addr_l = HFI_VAL_L32(dpcd_addr_map->remote_addr);
 	dpcd_request.buffer.addr_h = HFI_VAL_H32(dpcd_addr_map->remote_addr);
 	dpcd_request.buffer.size = dpcd_addr_map->size;
-	dpcd_request.dpcd_offset = offset;
+	dpcd_request.offset = offset;
 	dpcd_request.bytes = size;
 
 	/* Send HFI command with shared buffer address */
@@ -1456,6 +1477,152 @@ bail:
 	return rc;
 }
 
+static int dp_debug_client_hfi_read_dpcd_drm(struct dp_debug_client *client,
+		u8 *dpcd, u32 count, u32 offset)
+{
+	struct dp_debug_client_hfi_priv *priv;
+	struct hfi_client_t *hfi_client;
+	struct hfi_shared_addr_map *dpcd_addr_map = NULL;
+	struct dp_mgr_hfi_priv *hfi_priv;
+	struct drm_dp_aux *drm_aux;
+	int rc, ret;
+
+	if (!client || !dpcd)
+		return -EINVAL;
+
+	priv = client->priv;
+	hfi_client = dp_debug_hfi_get_client(priv);
+	if (!hfi_client) {
+		DP_ERR("HFI client not available\n");
+		return -ENODEV;
+	}
+
+	/* Allocate shared buffer for DCP to populate with DPCD data */
+	rc = _alloc_addr_map(hfi_client, &priv->dpcd_addr_map, SZ_1K);
+	if (rc)
+		return rc;
+
+	dpcd_addr_map = priv->dpcd_addr_map;
+	DP_DEBUG("Allocated DPCD buffer: local=%p, remote=0x%llx, size=%u\n",
+		dpcd_addr_map->local_addr, (u64)dpcd_addr_map->remote_addr, dpcd_addr_map->size);
+
+	hfi_priv = _get_mgr_hfi(priv);
+	if (!hfi_priv) {
+		DP_ERR("HFI priv not available\n");
+		return -ENODEV;
+	}
+	drm_aux = dp_aux_hfi_get_drm_aux(hfi_priv->aux_hfi);
+
+	ret = drm_dp_dpcd_read(drm_aux, offset, dpcd, count);
+	if (ret != count) {
+		DP_ERR("drm_dp_dpcd_read failed: offset=0x%x len=%u ret=%d\n",
+			offset, count, ret);
+		SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_CASE1, offset, count, ret);
+	}
+
+	return ret;
+}
+
+/* Similar to dp_debug_client_hfi_write_dpcd but goes through DRM path */
+static int dp_debug_client_hfi_write_dpcd_drm(struct dp_debug_client *client,
+		const char *buf, size_t count)
+{
+	struct dp_debug_client_hfi_priv *priv;
+	struct hfi_client_t *hfi_client;
+	struct dp_mgr_hfi_priv *hfi_priv;
+	struct drm_dp_aux *drm_aux;
+	u8 *input_buf = NULL, *tmp_buf = NULL, *dpcd = NULL;
+	const int char_to_nib = 2;
+	size_t dpcd_size = 0;
+	size_t size = 0, dpcd_buf_index = 0;
+	char offset_ch[5];
+	char t[3];
+	u32 offset, data_len;
+	int rc = 0, d, ret;
+
+	if (!client || !buf || count < 4)
+		return -EINVAL;
+
+	priv = client->priv;
+
+	size = min_t(size_t, count, SZ_2K);
+
+	if (size < 4)
+		return -EINVAL;
+
+	input_buf = kzalloc(size, GFP_KERNEL);
+	if (!input_buf)
+		return -ENOMEM;
+
+	memcpy(input_buf, buf, size);
+
+	memcpy(offset_ch, input_buf, 4);
+	offset_ch[4] = '\0';
+
+	if (kstrtoint(offset_ch, 16, &offset)) {
+		DP_ERR("offset kstrtoint error\n");
+		rc = -EINVAL;
+		goto bail;
+	}
+
+	size -= 4;
+	if (size < char_to_nib) {
+		rc = -EINVAL;
+		goto bail;
+	}
+
+	dpcd_size = size / char_to_nib;
+	data_len = dpcd_size;
+	tmp_buf = input_buf + 4;
+
+	dpcd = kzalloc(dpcd_size, GFP_KERNEL);
+	if (!dpcd) {
+		rc = -ENOMEM;
+		goto bail;
+	}
+
+	while (dpcd_size--) {
+		memcpy(t, tmp_buf, char_to_nib);
+		t[char_to_nib] = '\0';
+
+		if (kstrtoint(t, 16, &d)) {
+			DP_ERR("kstrtoint error\n");
+			rc = -EINVAL;
+			goto bail;
+		}
+
+		dpcd[dpcd_buf_index++] = d;
+		tmp_buf += char_to_nib;
+	}
+
+	hfi_client = dp_debug_hfi_get_client(priv);
+	if (!hfi_client) {
+		rc = -ENODEV;
+		goto bail;
+	}
+
+	hfi_priv = _get_mgr_hfi(priv);
+	if (!hfi_priv) {
+		rc = -ENODEV;
+		goto bail;
+	}
+
+	drm_aux = dp_aux_hfi_get_drm_aux(hfi_priv->aux_hfi);
+	ret = drm_dp_dpcd_write(drm_aux, offset, dpcd, data_len);
+	if (ret != data_len) {
+		DP_ERR("drm_dp_dpcd_write failed: offset=0x%x len=%u ret=%d\n",
+			offset, data_len, ret);
+		goto bail;
+	}
+
+	rc = data_len;
+
+bail:
+	kfree(input_buf);
+	kfree(dpcd);
+	return rc;
+}
+
 /* Write DPCD register(s) to DCP; input is hex-encoded offset + data */
 static int dp_debug_client_hfi_write_dpcd(struct dp_debug_client *client,
 		const char *buf, size_t count)
@@ -1470,9 +1637,10 @@ static int dp_debug_client_hfi_write_dpcd(struct dp_debug_client *client,
 	int rc = 0;
 	struct hfi_client_t *hfi_client;
 	struct {
+		u32 flags;
 		u32 offset;
 		u32 size;
-		u8 data[256];
+		u8 data[HFI_DP_AUX_MAX_BUF_SZ];
 	} cmd_data;
 
 	if (!client || !buf || count < 4)
@@ -1535,6 +1703,7 @@ static int dp_debug_client_hfi_write_dpcd(struct dp_debug_client *client,
 
 	/* Prepare command data */
 	memset(&cmd_data, 0, sizeof(cmd_data));
+	cmd_data.flags = 0 /* Native transaction*/;
 	cmd_data.offset = offset;
 	cmd_data.size = dpcd_buf_index;
 	memcpy(cmd_data.data, dpcd, min_t(size_t, dpcd_buf_index, sizeof(cmd_data.data)));
@@ -1549,7 +1718,8 @@ static int dp_debug_client_hfi_write_dpcd(struct dp_debug_client *client,
 	rc = dp_debug_hfi_send_cmd(priv, hfi_client,
 			HFI_COMMAND_DEBUG_DP_SET_DPCD,
 			HFI_PAYLOAD_TYPE_U32_ARRAY, &cmd_data,
-			sizeof(cmd_data.offset) + sizeof(cmd_data.size) + cmd_data.size,
+			sizeof(cmd_data.offset) + sizeof(cmd_data.size) + cmd_data.size +
+			sizeof(cmd_data.flags),
 			HFI_HOST_FLAGS_RESPONSE_REQUIRED|HFI_HOST_FLAGS_NON_DISCARDABLE,
 			dp_debug_hfi_get_base_obj_id(priv));
 	if (rc) {
@@ -1739,8 +1909,6 @@ static int dp_debug_client_hfi_write_edid_modes_mst(struct dp_debug_client *clie
 		return -ENODEV;
 	}
 
-	hfi = mgr_priv->hfi[DP_STREAM_0];
-
 	while (sscanf(buf, "%d %d %d %d %d %d%n",
 		      &debug_en, &con_id,
 		      &hdisplay, &vdisplay, &vrefresh, &aspect_ratio,
@@ -1763,11 +1931,13 @@ static int dp_debug_client_hfi_write_edid_modes_mst(struct dp_debug_client *clie
 		sde_conn = to_sde_connector(connector);
 		stream_id = sde_conn->panel_id;
 
-		if (stream_id >= mgr_priv->max_streams || !hfi) {
+		if (stream_id >= mgr_priv->max_streams || !mgr_priv->hfi[stream_id]) {
 			DP_ERR("Invalid stream_id %u for con_id=%d\n", stream_id, con_id);
 			buf += offset;
 			continue;
 		}
+
+		hfi = mgr_priv->hfi[stream_id];
 
 		if (!debug_en || !hdisplay || !vdisplay || !vrefresh) {
 			DP_DEBUG("clearing MST override (con_id=%d, stream_id=%u)\n",
@@ -1829,6 +1999,8 @@ static int dp_debug_client_hfi_write_mst_sideband_mode(struct dp_debug_client *c
 		return -ENODEV;
 	}
 
+	SDE_EVT32_EXTERNAL(client->mst_con_id, mst_sideband_mode, mst_port_cnt);
+
 	/* Send MST configuration command to DCP with port count
 	 * DCP will handle writing the DPCD DP_MSTM_CAP register (0x021) internally
 	 */
@@ -1852,6 +2024,46 @@ static int dp_debug_client_hfi_write_mst_sideband_mode(struct dp_debug_client *c
 
 	DP_INFO("Sent MST config to DCP: mst_enable=%u, num_streams=%u (DCP will update DPCD)\n",
 			mst_config.mst_enable, mst_config.num_streams);
+
+	return 0;
+}
+
+/* Enable or disable a single MST stream; sends HFI_COMMAND_DEBUG_DP_MST_STREAM_CONTROL */
+static int dp_debug_client_hfi_write_mst_stream_control(struct dp_debug_client *client,
+		u32 display_obj_id, bool enable)
+{
+	struct dp_debug_client_hfi_priv *priv;
+	struct hfi_client_t *hfi_client;
+	u32 stream_control;
+	int rc;
+
+	if (!client)
+		return -EINVAL;
+
+	priv = client->priv;
+
+	hfi_client = dp_debug_hfi_get_client(priv);
+	if (!hfi_client) {
+		DP_ERR("HFI client not available for MST stream control\n");
+		return -ENODEV;
+	}
+
+	SDE_EVT32_EXTERNAL(display_obj_id, enable);
+
+	stream_control = enable;
+
+	rc = dp_debug_hfi_send_cmd(priv, hfi_client,
+			HFI_COMMAND_DEBUG_DP_MST_STREAM_CONTROL,
+			HFI_PAYLOAD_TYPE_U32_ARRAY, &stream_control, sizeof(stream_control),
+			HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_NON_DISCARDABLE,
+			display_obj_id);
+	if (rc) {
+		DP_ERR("Failed to send HFI_COMMAND_DEBUG_DP_MST_STREAM_CONTROL, rc=%d\n", rc);
+		return rc;
+	}
+
+	DP_INFO("Sent MST stream control to DCP: display_obj_id=%u, control=%u\n",
+			display_obj_id, stream_control);
 
 	return 0;
 }
@@ -1892,8 +2104,10 @@ static int dp_debug_client_hfi_write_mst_con_id(struct dp_debug_client *client,
 
 	priv = client->priv;
 	mgr_priv = _get_mgr_hfi(priv);
-	if (!mgr_priv)
+	if (!mgr_priv || !mgr_priv->hpd) {
+		SDE_EVT32_EXTERNAL(con_id, SDE_EVTLOG_ERROR);
 		return -ENODEV;
+	}
 
 	/* Look up the connector directly from HFI stream connectors */
 	connector = _get_connector(mgr_priv, con_id);
@@ -1901,6 +2115,8 @@ static int dp_debug_client_hfi_write_mst_con_id(struct dp_debug_client *client,
 		DP_ERR("invalid connector id %u\n", con_id);
 		return -EINVAL;
 	}
+
+	SDE_EVT32_EXTERNAL(con_id, status);
 
 	/*
 	 * Store the DRM connector and ID for operations such as read_hdr,
@@ -1911,15 +2127,22 @@ static int dp_debug_client_hfi_write_mst_con_id(struct dp_debug_client *client,
 	client->mst_con_id = con_id;
 	priv->mst_conn = connector;
 
-	if (status == connector_status_unknown) {
-		DP_DEBUG("mst_con_id set to %d (status query only)\n", con_id);
-		return 0;
-	}
-
-	if (status == connector_status_connected)
+	switch (status) {
+	case connector_status_connected:
 		DP_INFO("plug mst connector %d\n", con_id);
-	else if (status == connector_status_disconnected)
+		break;
+	case connector_status_disconnected:
 		DP_INFO("unplug mst connector %d\n", con_id);
+		break;
+	case connector_status_unknown:
+		DP_INFO("mst_con_id set to %d (status query only)\n", con_id);
+		rc = 0;
+		goto end;
+	default:
+		DP_ERR("connector status %d not supported\n", status);
+		rc = -EINVAL;
+		goto end;
+	}
 
 	/*
 	 * In HFI mode panel_id == stream_id (set in dp_connector_post_init),
@@ -1942,15 +2165,11 @@ static int dp_debug_client_hfi_write_mst_con_id(struct dp_debug_client *client,
 	 * here without setting hfi->connected or firing drm_kms_helper_hotplug_event
 	 * ourselves — DCP drives the rest of the connect sequence.
 	 */
-	if (status == connector_status_connected && mgr_priv->active_streams < 2)
-		dp_debug_client_hfi_write_mst_sideband_mode(client, 0,
-				mgr_priv->active_streams + 1);
-	else if (status == connector_status_disconnected && mgr_priv->active_streams > 0)
-		dp_debug_client_hfi_write_mst_sideband_mode(client, 0,
-				mgr_priv->active_streams - 1);
-	if (status == connector_status_connected && mgr_priv && !mgr_priv->configured) {
-		DP_INFO("HFI not configured (teardown), re-init via HPD configure for stream %u\n",
-				stream_id);
+	dp_debug_client_hfi_write_mst_stream_control(client,
+			sde_conn_get_display_obj_id(connector),
+			status == connector_status_connected);
+
+	if (status == connector_status_connected) {
 		mgr_priv->soft_unplug = false;
 		/*
 		 * hfi_priv->connected is still true from the original HPD connect —
@@ -1959,34 +2178,36 @@ static int dp_debug_client_hfi_write_mst_con_id(struct dp_debug_client *client,
 		 * hpd_high && !connected, so we must clear connected here.
 		 */
 		mgr_priv->connected = false;
-		if (mgr_priv->hpd) {
-			/*
-			 * Restore simulation pin/orientation values so DCP
-			 * accepts the plug (same logic as write_hpd connect).
-			 */
-			if (client->sim_enable)
-				mgr_priv->hpd->pin_config = 5;
-			if (mgr_priv->hpd->orientation == ORIENTATION_NONE)
-				mgr_priv->hpd->orientation = ORIENTATION_CC1;
-			mgr_priv->hpd->hpd_high = true;
-			mgr_priv->hpd->hpd_irq = false;
-		}
-		rc = dp_mgr_hfi_hpd_configure_cb(mgr_priv);
+
+		mgr_priv->hpd->hpd_high = true;
+		mgr_priv->hpd->hpd_irq = true;
+		/*
+		 * Restore simulation pin/orientation values so DCP
+		 * accepts the plug (same logic as write_hpd connect).
+		 */
+		if (client->sim_enable)
+			mgr_priv->hpd->pin_config = 5;
+		if (mgr_priv->hpd->orientation == ORIENTATION_NONE)
+			mgr_priv->hpd->orientation = ORIENTATION_CC1;
+
+		SDE_EVT32_EXTERNAL(con_id, SDE_EVTLOG_FUNC_CASE1, mgr_priv->hpd->hpd_high,
+				mgr_priv->hpd->hpd_irq, mgr_priv->soft_unplug);
+
+		if (!mgr_priv->configured)
+			rc = dp_mgr_hfi_hpd_configure_helper(mgr_priv);
+		else
+			rc = dp_mgr_hfi_hpd_attention_helper(mgr_priv);
+
 		if (rc) {
-			DP_ERR("HPD configure failed for stream %u reconnect, rc=%d\n",
+			DP_ERR("HPD failed for stream %u connect, rc=%d\n",
 					stream_id, rc);
+			SDE_EVT32_EXTERNAL(stream_id, rc);
 		}
-		return rc;
+
+		mgr_priv->hpd->hpd_irq = false;
+		goto end;
 	}
 
-	/*
-	 * When disconnecting a physical display, set soft_unplug before updating
-	 * the connected flag so that any attention callbacks that fire during
-	 * or after the DRM disable sequence are suppressed. The physical DP link
-	 * remains active. When reconnecting, clear soft_unplug first so that the
-	 * attention callback and EDID info handler are re-enabled before the
-	 * hotplug event is fired.
-	 */
 	if (status == connector_status_disconnected) {
 		/*
 		 * Send an HPD IRQ to DCP before marking the stream as
@@ -1994,47 +2215,37 @@ static int dp_debug_client_hfi_write_mst_con_id(struct dp_debug_client *client,
 		 * soft_unplug==false, so the IRQ must be dispatched first.
 		 * This notifies DCP of the MST topology change (monitor
 		 * removed from port) while the physical DP link stays up.
+		 *
+		 * Call the sync variant directly rather than
+		 * dp_mgr_hfi_hpd_attention_cb(), which only queues the
+		 * attention work: soft_unplug is set to true right after
+		 * this call returns, and if the queued work hadn't run yet
+		 * it would see soft_unplug==true and skip sending the IRQ.
 		 */
-		if (mgr_priv->hpd) {
-			if (mgr_priv->active_streams > 1 && mgr_priv->hpd_cb.attention) {
-				mgr_priv->hpd->hpd_high = true;
-				mgr_priv->hpd->hpd_irq = true;
-				DP_INFO("Sending HPD IRQ for MST unplug (con_id=%d)\n", con_id);
-				mgr_priv->hpd_cb.attention(mgr_priv);
-				mgr_priv->hpd->hpd_irq = false;
-			} else  if (mgr_priv->hpd_cb.disconnect) {
-				mgr_priv->hpd->hpd_high = false;
-				mgr_priv->hpd->hpd_irq = false;
-				mgr_priv->hpd_cb.disconnect(mgr_priv);
-			}
+		mgr_priv->hpd->hpd_high = true;
+		mgr_priv->hpd->hpd_irq = true;
+
+		SDE_EVT32_EXTERNAL(con_id, SDE_EVTLOG_FUNC_CASE2, mgr_priv->hpd->hpd_high,
+				mgr_priv->hpd->hpd_irq, mgr_priv->soft_unplug);
+
+		rc = dp_mgr_hfi_hpd_attention_helper(mgr_priv);
+
+		if (rc) {
+			DP_ERR("HPD failed for stream %u disconnect, rc=%d\n",
+					stream_id, rc);
+			SDE_EVT32_EXTERNAL(stream_id, rc);
 		}
-		mgr_priv->soft_unplug = true;
+
+		mgr_priv->hpd->hpd_irq = false;
 		DP_DEBUG("Set soft_unplug=true for con_id=%d\n", con_id);
-	} else if (status == connector_status_connected) {
-		mgr_priv->soft_unplug = false;
-		DP_DEBUG("Cleared soft_unplug for con_id=%d\n", con_id);
 	}
 
-	/*
-	 * HFI is configured (other streams still active, or disconnecting):
-	 * update the per-stream connected flag and fire a hotplug event so
-	 * the DRM core re-queries the connector via dp_mgr_hfi_hpd_detect().
-	 */
-	if (mgr_priv && stream_id < mgr_priv->max_streams && hfi) {
-		hfi->connected = (status == connector_status_connected);
-		DP_DEBUG("Set hfi[%u]->connected = %d for con_id=%d\n", stream_id, hfi->connected,
-				con_id);
-	} else {
-		DP_WARN("Could not update hfi[%u]->connected (mgr_priv=%p)\n", stream_id, mgr_priv);
-	}
 
-	/*
-	 * Fire a hotplug event so userspace re-queries the connector.
-	 * hpd_detect() will now return the updated hfi->connected state.
-	 */
-	drm_kms_helper_hotplug_event(connector->dev);
+	/* Hotplug uevent is already fired by when HLOS receives EDID info event */
+	rc = 0;
 
-	return 0;
+end:
+	return rc;
 }
 
 /* Send a bandwidth code override to DCP */
@@ -2212,27 +2423,6 @@ static int dp_debug_client_hfi_write_sim(struct dp_debug_client *client,
 	return count;
 }
 
-/* Trigger a simulated attention event with the given VDO value */
-static int dp_debug_client_hfi_write_attention(struct dp_debug_client *client,
-		const char *buf, size_t count)
-{
-	int vdo = 0;
-
-	if (!client || !buf)
-		return -EINVAL;
-
-	if (kstrtoint(buf, 10, &vdo) != 0)
-		return -EINVAL;
-
-	DP_DEBUG("Attention simulation: vdo=%d\n", vdo);
-
-	/* Call simulate_attention through client like legacy implementation */
-	if (client->simulate_attention)
-		return client->simulate_attention(client, vdo);
-
-	return count;
-}
-
 /* Stub: register dump trigger (rejects qfprom_physical, accepts others) */
 static int dp_debug_client_hfi_write_dump(struct dp_debug_client *client,
 		const char *buf, size_t count)
@@ -2300,32 +2490,6 @@ static int dp_debug_client_hfi_write_sim_mode(struct dp_debug_client *client, bo
 	return rc;
 }
 
-/* Send a simulated attention event to DCP via HFI_COMMAND_DEBUG_DP_SET_ATTENTION */
-static int dp_debug_client_hfi_simulate_attention(struct dp_debug_client *client, int vdo)
-{
-	struct dp_debug_client_hfi_priv *priv;
-	struct hfi_client_t *hfi_client;
-	int rc;
-
-	if (!client)
-		return -EINVAL;
-
-	priv = client->priv;
-	hfi_client = dp_debug_hfi_get_client(priv);
-	if (!hfi_client)
-		return -ENODEV;
-
-	rc = dp_debug_hfi_send_cmd(priv, hfi_client,
-			HFI_COMMAND_DEBUG_DP_SET_ATTENTION,
-			HFI_PAYLOAD_TYPE_U32_ARRAY, &vdo, sizeof(vdo),
-			HFI_HOST_FLAGS_RESPONSE_REQUIRED|HFI_HOST_FLAGS_NON_DISCARDABLE,
-			dp_debug_hfi_get_base_obj_id(priv));
-	if (rc)
-		DP_ERR("Failed to send HFI_COMMAND_DEBUG_DP_SET_ATTENTION, rc=%d\n", rc);
-
-	return rc;
-}
-
 /* Abort simulation: force hotplug low and disable sim mode */
 static void dp_debug_client_hfi_abort(struct dp_debug_client *client)
 {
@@ -2378,6 +2542,7 @@ int dp_debug_client_hfi_get(struct dp_debug_client *client)
 	/* Register all function pointers */
 	/* Read operations */
 	client->read_dpcd = dp_debug_client_hfi_read_dpcd;
+	client->read_dpcd_drm = dp_debug_client_hfi_read_dpcd_drm;
 	client->read_crc = dp_debug_client_hfi_read_crc;
 	client->read_connected = dp_debug_client_hfi_read_connected;
 	client->read_info = dp_debug_client_hfi_read_info;
@@ -2394,6 +2559,7 @@ int dp_debug_client_hfi_get(struct dp_debug_client *client)
 	client->write_sim_mode = dp_debug_client_hfi_write_sim_mode;
 	client->write_edid = dp_debug_client_hfi_write_edid;
 	client->write_dpcd = dp_debug_client_hfi_write_dpcd;
+	client->write_dpcd_drm = dp_debug_client_hfi_write_dpcd_drm;
 	client->write_bw_code = dp_debug_client_hfi_write_bw_code;
 	client->write_hdcp = dp_debug_client_hfi_write_hdcp;
 	client->write_hpd = dp_debug_client_hfi_write_hpd;
@@ -2416,8 +2582,6 @@ int dp_debug_client_hfi_get(struct dp_debug_client *client)
 
 	/* Simulation Functions */
 	client->write_sim = dp_debug_client_hfi_write_sim;
-	client->write_attention = dp_debug_client_hfi_write_attention;
-	client->simulate_attention = dp_debug_client_hfi_simulate_attention;
 
 	client->write_mmrm_clk_cb = NULL;
 	/* Stub - not applicable for HFI */

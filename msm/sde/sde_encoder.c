@@ -240,9 +240,15 @@ ktime_t sde_encoder_event_timestamp_adjust(u32 drm_enc_id, u32 event_fps, u64 ev
 {
 	u64 cur_timestamp_hw, hw_diff, hw_diff_ns, event_period_ns;
 	ktime_t event_timestamp_sw, cur_time_sw;
+	spinlock_t local_lock;
+	unsigned long lock_flags;
 
+	/* using spinlock to avoid being preempted while getting the HW and kernel timestamp */
+	spin_lock_init(&local_lock);
+	spin_lock_irqsave(&local_lock, lock_flags);
 	cur_timestamp_hw = arch_timer_read_counter();
 	cur_time_sw = ktime_get_ns();
+	spin_unlock_irqrestore(&local_lock, lock_flags);
 
 	/* check for counter rollover between the two timestamps [56 bits] */
 	if (cur_timestamp_hw < event_timestamp_hw) {
@@ -413,11 +419,13 @@ void sde_encoder_pm_qos_add_request(struct drm_encoder *drm_enc)
 	if (!cpu_mask)
 		return;
 
+	mutex_lock(&sde_enc->pm_qos_lock);
 	for_each_cpu(cpu, cpu_mask) {
 		cpu_dev = get_cpu_device(cpu);
 		if (!cpu_dev) {
 			SDE_ERROR("%s: failed to get cpu%d device\n", __func__,
 					cpu);
+			mutex_unlock(&sde_enc->pm_qos_lock);
 			return;
 		}
 		cpumask_set_cpu(cpu, &sde_enc->valid_cpu_mask);
@@ -430,6 +438,7 @@ void sde_encoder_pm_qos_add_request(struct drm_encoder *drm_enc)
 					DEV_PM_QOS_RESUME_LATENCY, cpu_dma_latency);
 		SDE_EVT32_VERBOSE(DRMID(drm_enc), cpu_dma_latency, cpu);
 	}
+	mutex_unlock(&sde_enc->pm_qos_lock);
 }
 
 void sde_encoder_pm_qos_remove_request(struct drm_encoder *drm_enc)
@@ -438,6 +447,7 @@ void sde_encoder_pm_qos_remove_request(struct drm_encoder *drm_enc)
 	struct device *cpu_dev;
 	int cpu = 0;
 
+	mutex_lock(&sde_enc->pm_qos_lock);
 	for_each_cpu(cpu, &sde_enc->valid_cpu_mask) {
 		cpu_dev = get_cpu_device(cpu);
 		if (!cpu_dev) {
@@ -451,6 +461,7 @@ void sde_encoder_pm_qos_remove_request(struct drm_encoder *drm_enc)
 		SDE_EVT32_VERBOSE(DRMID(drm_enc), cpu);
 	}
 	cpumask_clear(&sde_enc->valid_cpu_mask);
+	mutex_unlock(&sde_enc->pm_qos_lock);
 }
 
 static bool _sde_encoder_is_autorefresh_enabled(
@@ -1402,6 +1413,12 @@ static int _sde_encoder_atomic_check_reserve(struct drm_encoder *drm_enc,
 			return ret;
 		}
 
+		/* Skip RM allocation for Primary during CWB usecase */
+		if (!crtc_state->mode_changed && !crtc_state->active_changed &&
+			crtc_state->connectors_changed && (conn_state->crtc ==
+			conn_state->connector->state->crtc))
+			goto skip_reserve;
+
 		/* Reserve dynamic resources, indicating atomic_check phase */
 		ret = sde_rm_reserve(&sde_kms->rm, drm_enc, crtc_state,
 			conn_state, true);
@@ -1412,6 +1429,7 @@ static int _sde_encoder_atomic_check_reserve(struct drm_encoder *drm_enc,
 			return ret;
 		}
 
+skip_reserve:
 		/**
 		 * Update connector state with the topology selected for the
 		 * resource set validated. Reset the topology if we are
@@ -2064,13 +2082,23 @@ static int _sde_encoder_update_rsc_client(
 	struct drm_display_mode *mode;
 	bool is_vid_mode;
 	struct drm_encoder *enc;
+	struct msm_drm_private *priv;
+	struct sde_kms *sde_kms;
 
-	if (!drm_enc || !drm_enc->dev) {
+	if (!drm_enc || !drm_enc->dev || !drm_enc->dev->dev_private) {
 		SDE_ERROR("invalid encoder arguments\n");
 		return -EINVAL;
 	}
 
 	sde_enc = to_sde_encoder_virt(drm_enc);
+	priv = drm_enc->dev->dev_private;
+	sde_kms = to_sde_kms(priv->kms);
+
+        if (!sde_kms) {
+                SDE_ERROR("invalid parameters\n");
+                return -EINVAL;
+        }
+
 	mode_info = &sde_enc->mode_info;
 
 	crtc = sde_enc->crtc;
@@ -2115,6 +2143,10 @@ static int _sde_encoder_update_rsc_client(
 		rsc_state = enable ? SDE_RSC_CMD_STATE : SDE_RSC_IDLE_STATE;
 	else if (sde_encoder_check_curr_mode(drm_enc, MSM_DISPLAY_VIDEO_MODE))
 		rsc_state = enable ? SDE_RSC_VID_STATE : SDE_RSC_IDLE_STATE;
+
+	if (rsc_state == SDE_RSC_CMD_STATE &&
+			test_bit(SDE_FEATURE_RSC_CLK_STATE, sde_kms->catalog->features))
+		rsc_state = SDE_RSC_CLK_STATE;
 
 	drm_for_each_encoder(enc, drm_enc->dev) {
 		if (enc->base.id != drm_enc->base.id &&
@@ -2458,6 +2490,7 @@ static void sde_encoder_vhm_wakelock(struct sde_encoder_virt *sde_enc, bool enab
 	struct msm_drm_private *priv;
 	struct sde_kms *sde_kms;
 	u32 wakelock_state;
+	unsigned int lp = SDE_MODE_DPMS_ON;
 
 	if (!sde_enc->disp_info.vrr_caps.video_psr_support)
 		return;
@@ -2465,11 +2498,18 @@ static void sde_encoder_vhm_wakelock(struct sde_encoder_virt *sde_enc, bool enab
 	priv = sde_enc->base.dev->dev_private;
 	sde_kms = to_sde_kms(priv->kms);
 
+	if (sde_enc->cur_master && sde_enc->cur_master->connector)
+		lp = sde_connector_get_lp(sde_enc->cur_master->connector);
+
 	wakelock_state = atomic_read(&sde_enc->vrr_info.vhm_pm_wake_lock);
 
-	if (sde_kms->suspend_state) {
-		SDE_EVT32(wakelock_state, enable);
-		return;
+	if (sde_kms->suspend_state || lp == SDE_MODE_DPMS_LP1 ||
+			lp == SDE_MODE_DPMS_LP2) {
+		SDE_EVT32(wakelock_state, enable, lp, sde_kms->suspend_state);
+		if (wakelock_state == 1)
+			enable = false;
+		else
+			return;
 	}
 
 	if (enable && wakelock_state == 0) {
@@ -3367,7 +3407,7 @@ static int _sde_encoder_rc_idle(struct drm_encoder *drm_enc,
 		SDE_EVT32(DRMID(drm_enc), sw_event, sde_enc->rc_state, SDE_EVTLOG_ERROR);
 		goto end;
 	} else if (sde_crtc_frame_pending(sde_enc->crtc) ||
-			sde_crtc->kickoff_in_progress) {
+			atomic_read(&sde_crtc->kickoff_in_progress)) {
 		SDE_DEBUG_ENC(sde_enc, "skip idle entry");
 		SDE_EVT32(DRMID(drm_enc), sw_event, sde_enc->rc_state,
 			sde_crtc_frame_pending(sde_enc->crtc), SDE_EVTLOG_ERROR);
@@ -5233,6 +5273,25 @@ void sde_encoder_register_panel_dead_event_callback(struct drm_encoder *drm_enc,
 	}
 }
 
+void sde_encoder_register_dcs_cmd_error_event_callback(struct drm_encoder *drm_enc, bool enable)
+{
+	struct sde_encoder_virt *sde_enc = to_sde_encoder_virt(drm_enc);
+	enum msm_disp_op disp_op;
+	int rc = 0;
+
+	if (!drm_enc) {
+		SDE_ERROR("invalid encoder\n");
+		return;
+	}
+
+	disp_op = sde_encoder_get_disp_op(drm_enc);
+	if (sde_enc->hal_ops.register_dcs_cmd_error_event_notify[disp_op]) {
+		rc = sde_enc->hal_ops.register_dcs_cmd_error_event_notify[disp_op](sde_enc, enable);
+		if (rc)
+			SDE_ERROR_ENC(sde_enc, "failed to register DCS cmd error event\n");
+	}
+}
+
 static void sde_encoder_frame_done_callback(
 		struct drm_encoder *drm_enc,
 		struct sde_encoder_phys *ready_phys, u32 event)
@@ -6280,9 +6339,9 @@ void sde_encoder_handle_video_psr_self_refresh(struct sde_encoder_virt *sde_enc,
 		sr_timer_expires = hrtimer_get_expires(&phys_enc->sde_vrr_cfg.self_refresh_timer);
 
 		if (sde_crtc && (sde_crtc_frame_pending(sde_enc->crtc) ||
-				sde_crtc->kickoff_in_progress ||
+				atomic_read(&sde_crtc->kickoff_in_progress) ||
 				atomic_read(&phys_enc->pending_kickoff_cnt))) {
-			SDE_EVT32(sde_crtc->kickoff_in_progress,
+			SDE_EVT32(atomic_read(&sde_crtc->kickoff_in_progress),
 				atomic_read(&phys_enc->pending_kickoff_cnt), SDE_EVTLOG_FUNC_CASE3);
 			return;
 		} else if (ktime_compare(sr_timer_expires, current_time) > 0) {
@@ -6477,6 +6536,9 @@ static void sde_encoder_input_event_work_handler(struct kthread_work *work)
 {
 	struct sde_encoder_virt *sde_enc = container_of(work,
 				struct sde_encoder_virt, input_event_work);
+	struct sde_kms *sde_kms;
+	enum msm_disp_op disp_op;
+	int rc = 0;
 
 	if (!sde_enc || !sde_enc->input_handler) {
 		SDE_ERROR("invalid args sde encoder\n");
@@ -6487,6 +6549,28 @@ static void sde_encoder_input_event_work_handler(struct kthread_work *work)
 		SDE_DEBUG_ENC(sde_enc, "input handler is unregistered\n");
 		return;
 	}
+
+	sde_kms = to_sde_kms(ddev_to_msm_kms(sde_enc->base.dev));
+	if (!sde_kms) {
+		SDE_ERROR_ENC(sde_enc, "invalid sde_kms\n");
+		return;
+	}
+
+	sde_vm_lock(sde_kms);
+	if (!sde_vm_owns_hw(sde_kms)) {
+		sde_vm_unlock(sde_kms);
+		SDE_DEBUG("skip input early wakeup for ENC-%d, HW is owned by other VM\n",
+				DRMID(&sde_enc->base));
+		return;
+	}
+
+	disp_op = sde_encoder_get_disp_op(&sde_enc->base);
+	if (sde_enc->hal_ops.early_wakeup_call[disp_op]) {
+		rc = sde_enc->hal_ops.early_wakeup_call[disp_op](sde_enc);
+		if (rc)
+			SDE_ERROR_ENC(sde_enc, "failed to send input early wakeup hint\n");
+	}
+	sde_vm_unlock(sde_kms);
 
 	sde_encoder_resource_control(&sde_enc->base,
 			SDE_ENC_RC_EVENT_EARLY_WAKEUP);
@@ -6785,7 +6869,7 @@ void sde_encoder_early_ept_hint(struct drm_encoder *drm_enc, u64 frame_interval,
 
 		sde_crtc = to_sde_crtc(sde_enc->crtc);
 		if (curr_time - vrr_cfg->last_commit_ept_in_ns < EPT_TIMEOUT_NS ||
-				sde_crtc->kickoff_in_progress) {
+				atomic_read(&sde_crtc->kickoff_in_progress)) {
 			SDE_ERROR("Invalid last_commit_ept_in_ns %llu ,EPt %llu, curr_time %llu\n",
 				vrr_cfg->last_commit_ept_in_ns, ept_ns, curr_time);
 			program_timer = false;
@@ -7081,6 +7165,33 @@ void sde_encoder_early_wakeup(struct drm_encoder *drm_enc)
 	kthread_queue_work(&disp_thread->worker,
 				&sde_enc->early_wakeup_work);
 	SDE_ATRACE_END("queue_early_wakeup_work");
+}
+
+int sde_encoder_idle_timer_immediate_expiry(struct drm_encoder *drm_enc)
+{
+	struct sde_encoder_virt *sde_enc = NULL;
+	enum msm_disp_op disp_op;
+	int rc = 0;
+
+	if (!drm_enc) {
+		SDE_ERROR("invalid encoder\n");
+		return -EINVAL;
+	}
+
+	sde_enc = to_sde_encoder_virt(drm_enc);
+
+	disp_op = sde_encoder_get_disp_op(drm_enc);
+	SDE_EVT32(DRMID(drm_enc), disp_op, SDE_EVTLOG_FUNC_ENTRY);
+
+	if (sde_enc->hal_ops.idle_timer_immediate_expiry[disp_op]) {
+		rc = sde_enc->hal_ops.idle_timer_immediate_expiry[disp_op](sde_enc);
+		if (rc)
+			SDE_ERROR_ENC(sde_enc, "failed to send idle timer immediate expiry hint\n");
+	}
+
+	SDE_EVT32(DRMID(drm_enc), disp_op, rc, SDE_EVTLOG_FUNC_EXIT);
+
+	return rc;
 }
 
 void sde_encoder_handle_hw_fence_error(int ctl_idx, struct sde_kms *sde_kms, u32 handle, int error)
@@ -7548,8 +7659,10 @@ int sde_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc,
 		goto end;
 	}
 
-	ret = _sde_encoder_prepare_for_kickoff_processing(drm_enc, params, sde_enc, sde_kms,
+	rc = _sde_encoder_prepare_for_kickoff_processing(drm_enc, params, sde_enc, sde_kms,
 			needs_hw_reset, is_cmd_mode);
+	if (rc)
+		ret = rc;
 
 end:
 	SDE_ATRACE_END("sde_encoder_prepare_for_kickoff");
@@ -9056,6 +9169,7 @@ struct drm_encoder *sde_encoder_init_with_ops(struct drm_device *dev,
 
 	mutex_init(&sde_enc->off_work_lock);
 	mutex_init(&sde_enc->rc_lock);
+	mutex_init(&sde_enc->pm_qos_lock);
 	sde_enc->vblank_enabled = false;
 	sde_enc->qdss_status = false;
 

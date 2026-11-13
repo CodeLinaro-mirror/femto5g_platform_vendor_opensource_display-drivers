@@ -215,6 +215,7 @@ static int dp_altmode_notify(void *priv, void *data, size_t len)
 	if (altmode->dp_cb && altmode->dp_cb->attention)
 		altmode->dp_cb->attention(altmode->dp_cb->data);
 ack:
+	SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_EXIT, dp_data, altmode->connected);
 	dp_altmode_send_pan_ack(altmode->amclient, port_index);
 	return rc;
 }
@@ -271,6 +272,10 @@ static int dp_altmode_simulate_attention(struct dp_hpd *dp_hpd, int vdo)
 
 	status = &altmode->dp_altmode;
 
+	/*
+	 * BIT(1) = source-initiated power management (D3 suspend).
+	 */
+	status->base.psm_enabled = (vdo & BIT(1)) ? true : false;
 	status->base.hpd_high  = (vdo & BIT(7)) ? true : false;
 	status->base.hpd_irq   = (vdo & BIT(8)) ? true : false;
 

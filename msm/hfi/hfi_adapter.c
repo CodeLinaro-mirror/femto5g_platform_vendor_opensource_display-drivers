@@ -9,6 +9,7 @@
 #include <linux/atomic.h>
 #include <linux/delay.h>
 #include <linux/ktime.h>
+#include <linux/jiffies.h>
 #if IS_ENABLED(CONFIG_QTI_HFI_CORE)
 #include "hfi_interface.h"
 #include "hfi_commands_display.h"
@@ -25,10 +26,10 @@
 #define HFI_AD_DEBUG(fmt, ...)  \
 	pr_debug("[hfi_ad_debug] %s:%d " fmt, __func__, __LINE__, ##__VA_ARGS__)
 
-#define HFI_APADTER_STEP_US 50
 #define MAX_TRY_COUNT 40000
 #define MAX_BUFFERS 64
 #define MAX_U32 0xFFFFFFFF
+#define HFI_ADAPTER_RSP_TIMEOUT_MS 2000
 #define MAX_POOL_SIZE 64
 #define GET_BUF_RETRY (3 + (3 * MAX_POOL_SIZE))
 #define MIN_USLEEP_RANGE 30000
@@ -492,6 +493,7 @@ static int32_t callback_function_hfi(struct hfi_core_session *hfi_session,
 	case HFI_CORE_EVENT_SSR_START:
 		HFI_AD_DEBUG("SSR has been initiated\n");
 		atomic_set(&adapter->ssr_in_progress, 1);
+		wake_up_all(&adapter->cmd_buf_wq);
 		/* finish processing all buffers sent by dcp */
 		kthread_flush_worker(&adapter->cb_event_worker);
 		adapter->event_type = HFI_ADAPTER_EVENT_SSR_START;
@@ -522,6 +524,46 @@ static int32_t callback_function_hfi(struct hfi_core_session *hfi_session,
 	}
 
 	return 0;
+}
+
+int hfi_adapter_handle_hibernation_entry(struct hfi_client_t *hfi_client)
+{
+	int ret = 0;
+
+	if (!hfi_client) {
+		HFI_AD_ERROR("invalid hfi client handle\n");
+		return -EINVAL;
+	}
+
+	ret = hfi_core_hibernate_stop_fw_comm();
+	if (ret) {
+		HFI_AD_ERROR("failed to shutdown dcp %d\n", ret);
+		return ret;
+	}
+
+	hfi_core_close_session(hfi_client->host->session);
+	if (ret)
+		HFI_AD_ERROR("failed to close hfi session%d\n", ret);
+
+	return ret;
+}
+
+int hfi_adapter_handle_hibernation_exit(void)
+{
+	int ret = 0;
+
+	ret = hfi_smem_init();
+	if (ret) {
+		HFI_AD_ERROR("Failed sde_kms_resume_helper: %d\n", ret);
+		return ret;
+	}
+	ret = hfi_core_reinit_queues();
+	if (ret) {
+		HFI_AD_ERROR("Failed sde_kms_resume_helper: %d\n", ret);
+		return ret;
+	}
+
+	return ret;
 }
 
 struct hfi_adapter_t *hfi_adapter_init(bool is_tvm_instance)
@@ -613,6 +655,7 @@ struct hfi_adapter_t *hfi_adapter_init(bool is_tvm_instance)
 	idr_init(&hfi_host->client_ids);
 	spin_lock_init(&hfi_host->packet_id_lock);
 	mutex_init(&hfi_host->hfi_adapter_cmd_buf_list_lock);
+	init_waitqueue_head(&hfi_host->cmd_buf_wq);
 
 	atomic_set(&hfi_host->ssr_in_progress, 0);
 	atomic_set(&hfi_host->shutdown_in_progress, 0);
@@ -712,6 +755,11 @@ static struct hfi_cmdbuf_t *_hfi_adapter_get_cmd_buf_helper(struct hfi_client_t 
 		return NULL;
 	}
 	adapter = ctx->host;
+
+	if (!adapter) {
+		HFI_AD_ERROR("hfi adapter not initialized, skip cmd buf alloc\n");
+		return NULL;
+	}
 
 	/* Acquire lock to protect the entire critical section including pool->available */
 	mutex_lock(&adapter->hfi_adapter_cmd_buf_list_lock);
@@ -1224,12 +1272,14 @@ static void _release_tx_buffers(struct hfi_cmdbuf_t *cmd_buf)
 
 	mutex_lock(&ctx->lock);
 
-	buff_arr[i++] = &cmd_buf->buf;
+	if (!cmd_buf->is_released && cmd_buf->buf.pbuf_vaddr)
+		buff_arr[i++] = &cmd_buf->buf;
 
 	if (!list_empty(&cmd_buf->cmd_buf_chain)) {
 		list_for_each_prev_safe(pos, updated_pos, &cmd_buf->cmd_buf_chain) {
 			buf_entry = list_entry(pos, struct hfi_cmdbuf_t, cmd_buf_chain);
-			buff_arr[i++] = &buf_entry->buf;
+			if (!buf_entry->is_released && buf_entry->buf.pbuf_vaddr)
+				buff_arr[i++] = &buf_entry->buf;
 			if (buf_entry->pool)
 				_hfi_clear_buffer(buf_entry);
 			list_del_init(pos);
@@ -1244,7 +1294,7 @@ static void _release_tx_buffers(struct hfi_cmdbuf_t *cmd_buf)
 	if (atomic_read(&host->ssr_in_progress))
 		cmd_buf->is_released = true;
 
-	if (!cmd_buf->is_released)
+	if (!cmd_buf->is_released && i)
 		hfi_core_release_tx_buffer(cmd_buf->ctx->host->session, buff_arr, i);
 
 	list_del_init(&cmd_buf->node);
@@ -1275,9 +1325,6 @@ int hfi_adapter_set_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_b
 	if (!host)
 		return -EINVAL;
 
-	if (atomic_read(&host->ssr_in_progress))
-		goto exit;
-
 	/* Append the number of chained buffers */
 	struct list_head *pos;
 	list_for_each(pos, &cmd_buf->cmd_buf_chain)
@@ -1292,27 +1339,41 @@ int hfi_adapter_set_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cmd_b
 
 	HFI_AD_DEBUG("from %pS\n", __builtin_return_address(0));
 
+	u32 host_flags = HFI_CORE_SET_FLAGS_TRIGGER_IPC;
+
+	mutex_lock(&host->hfi_adapter_cmd_buf_list_lock);
+
+	if (atomic_read(&host->ssr_in_progress) || cmd_buf->is_released ||
+			!cmd_buf->buf.pbuf_vaddr) {
+		HFI_AD_WARN("skip send, ssr:%d released:%d pbuf_vaddr:%pK\n",
+			atomic_read(&host->ssr_in_progress), cmd_buf->is_released,
+			cmd_buf->buf.pbuf_vaddr);
+		mutex_unlock(&host->hfi_adapter_cmd_buf_list_lock);
+		goto exit;
+	}
+
 	buff_arr[0] = &cmd_buf->buf;
 
 	list_for_each(pos, &cmd_buf->cmd_buf_chain) {
 		buf_entry = list_entry(pos, struct hfi_cmdbuf_t, cmd_buf_chain);
-		if (buf_entry)
+		if (buf_entry && buf_entry->buf.pbuf_vaddr)
 			buff_arr[i++] = &buf_entry->buf;
-	}
-
-	u32 host_flags = HFI_CORE_SET_FLAGS_TRIGGER_IPC;
-
-	if (!atomic_read(&host->ssr_in_progress)) {
-		rc = hfi_core_cmds_tx_buf_send(cmd_buf->ctx->host->session,
-				buff_arr, num_buffers, host_flags);
-		if (rc) {
-			HFI_AD_ERROR("failed to send tx buffer. error code = %d\n", rc);
-		} else {
-			mutex_lock(&host->hfi_adapter_cmd_buf_list_lock);
-			cmd_buf->is_released = true;
+		else {
+			SDE_EVT32(cmd_buf->obj_id, cmd_buf->unique_id,
+				SDE_EVTLOG_ERROR);
 			mutex_unlock(&host->hfi_adapter_cmd_buf_list_lock);
+			goto exit;
 		}
 	}
+
+	rc = hfi_core_cmds_tx_buf_send(cmd_buf->ctx->host->session,
+			buff_arr, num_buffers, host_flags);
+	if (rc) {
+		HFI_AD_ERROR("failed to send tx buffer. error code = %d\n", rc);
+		SDE_EVT32(cmd_buf->obj_id, rc, SDE_EVTLOG_ERROR);
+	} else
+		cmd_buf->is_released = true;
+	mutex_unlock(&host->hfi_adapter_cmd_buf_list_lock);
 
 exit:
 	mutex_lock(&host->hfi_adapter_cmd_buf_list_lock);
@@ -1327,7 +1388,7 @@ int hfi_adapter_set_cmd_buf_blocking(struct hfi_client_t *ctx, struct hfi_cmdbuf
 	struct hfi_adapter_t *host;
 	int rc = 0;
 	bool response_ack = false;
-	u32 wait_count = 0;
+	unsigned long wait_ret;
 	struct list_head *pos;
 	struct hfi_cmdbuf_t *buf_entry;
 	struct hfi_core_cmds_buf_desc *buff_arr[MAX_BUFFERS];
@@ -1348,11 +1409,6 @@ int hfi_adapter_set_cmd_buf_blocking(struct hfi_client_t *ctx, struct hfi_cmdbuf
 	if (!host)
 		return -EINVAL;
 
-	if (atomic_read(&host->ssr_in_progress)) {
-		HFI_AD_DEBUG("SSR in progress\n");
-		goto exit;
-	}
-
 	/* Append the number of chained buffers */
 	list_for_each(pos, &cmd_buf->cmd_buf_chain)
 		num_buffers++;
@@ -1366,52 +1422,67 @@ int hfi_adapter_set_cmd_buf_blocking(struct hfi_client_t *ctx, struct hfi_cmdbuf
 
 	HFI_AD_DEBUG("from %pS\n", __builtin_return_address(0));
 
+	u32 host_flags = HFI_CORE_SET_FLAGS_TRIGGER_IPC;
+
+	mutex_lock(&host->hfi_adapter_cmd_buf_list_lock);
+
+	if (atomic_read(&host->ssr_in_progress) || cmd_buf->is_released ||
+			!cmd_buf->buf.pbuf_vaddr) {
+		HFI_AD_WARN("skip send, ssr:%d released:%d pbuf_vaddr:%pK\n",
+			atomic_read(&host->ssr_in_progress), cmd_buf->is_released,
+			cmd_buf->buf.pbuf_vaddr);
+		mutex_unlock(&host->hfi_adapter_cmd_buf_list_lock);
+		goto exit;
+	}
+
 	buff_arr[i++] = &cmd_buf->buf;
 	list_for_each(pos, &cmd_buf->cmd_buf_chain) {
 		buf_entry = list_entry(pos, struct hfi_cmdbuf_t, cmd_buf_chain);
-		if (buf_entry)
+		if (buf_entry && buf_entry->buf.pbuf_vaddr) {
 			buff_arr[i++] = &buf_entry->buf;
-	}
-
-	u32 host_flags = HFI_CORE_SET_FLAGS_TRIGGER_IPC;
-
-	if (!atomic_read(&host->ssr_in_progress)) {
-		rc = hfi_core_cmds_tx_buf_send(cmd_buf->ctx->host->session,
-				buff_arr, num_buffers, host_flags);
-		HFI_AD_DEBUG("from %pS: host_flags:0x%x\n",
-			__builtin_return_address(0), host_flags);
-		if (rc) {
-			HFI_AD_ERROR("failed to send tx buffer. error code = %d\n", rc);
-			return rc;
 		} else {
-			mutex_lock(&host->hfi_adapter_cmd_buf_list_lock);
-			cmd_buf->is_released = true;
+			SDE_EVT32(cmd_buf->obj_id, cmd_buf->unique_id,
+				SDE_EVTLOG_ERROR);
 			mutex_unlock(&host->hfi_adapter_cmd_buf_list_lock);
+			goto exit;
 		}
 	}
+
+	rc = hfi_core_cmds_tx_buf_send(cmd_buf->ctx->host->session,
+			buff_arr, num_buffers, host_flags);
+	HFI_AD_DEBUG("from %pS: host_flags:0x%x\n",
+		__builtin_return_address(0), host_flags);
+	if (rc) {
+		HFI_AD_ERROR("failed to send tx buffer. error code = %d\n", rc);
+		SDE_EVT32(cmd_buf->obj_id, rc, SDE_EVTLOG_ERROR);
+		mutex_unlock(&host->hfi_adapter_cmd_buf_list_lock);
+		goto exit;
+	} else {
+		cmd_buf->is_released = true;
+
+	}
+	mutex_unlock(&host->hfi_adapter_cmd_buf_list_lock);
 
 	HFI_AD_DEBUG("[info] tx buffer sent\n");
 
 	atomic_set(&cmd_buf->waiting_for_rsp, 1);
-	do {
-		if (atomic_read(&host->ssr_in_progress))
-			break;
-		usleep_range(HFI_APADTER_STEP_US, HFI_APADTER_STEP_US + 10);
-		if (wait_count++ > MAX_TRY_COUNT) {
-			HFI_AD_ERROR("set_cmd_buf_blocking wait timed-out\n");
-			rc = hfi_core_notify_rsp_timeout(host->session);
-			atomic_set(&cmd_buf->waiting_for_rsp, 0);
-			rc = -ETIMEDOUT;
-			break;
-		}
-		response_ack = atomic_read(&cmd_buf->buffer_send_done);
-	} while (!response_ack);
+	wait_ret = wait_event_timeout(host->cmd_buf_wq,
+			atomic_read(&cmd_buf->buffer_send_done) ||
+			atomic_read(&host->ssr_in_progress),
+			msecs_to_jiffies(HFI_ADAPTER_RSP_TIMEOUT_MS));
+	response_ack = atomic_read(&cmd_buf->buffer_send_done);
+
+	if (!wait_ret && !response_ack) {
+		HFI_AD_ERROR("set_cmd_buf_blocking wait timed-out\n");
+		rc = hfi_core_notify_rsp_timeout(host->session);
+		rc = -ETIMEDOUT;
+	}
 	atomic_set(&cmd_buf->waiting_for_rsp, 0);
 
 	if (!response_ack)
 		HFI_AD_ERROR("timed out waiting for response_ack for tx!\n");
 	else
-		HFI_AD_DEBUG("[info] buffer response received after %d ms\n", wait_count);
+		HFI_AD_DEBUG("[info] buffer response received\n");
 
 exit:
 	mutex_lock(&host->hfi_adapter_cmd_buf_list_lock);
@@ -1570,18 +1641,17 @@ int hfi_adapter_unpack_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cm
 			 */
 			if (packet_info.flags != HFI_RX_FLAGS_NONE &&
 					packet_info.flags != HFI_RX_FLAGS_SUCCESS) {
-				HFI_AD_ERROR("response packet error. cmd:0x%x resp:0x%x\n",
-						packet_info.cmd, packet_info.flags);
-				ret = -HFI_ERROR;
+				HFI_AD_WARN("response packet error. num_packets:%d id:0x%x cmd:0x%x"
+							" resp:0x%x\n", num_packets, packet_info.id,
+							packet_info.cmd, packet_info.flags);
 				SDE_EVT32(num_packets, packet_info.id, packet_info.cmd,
 						packet_info.flags);
-				listener->hfi_prop_handler(packet_info.id,
-						packet_info.cmd, NULL, 0, listener);
+				packet_info.payload_ptr = NULL;
+				packet_info.payload_size = 0;
+				listener->hfi_prop_handler(&packet_info, listener);
 			} else {
 				SDE_EVT32(num_packets, packet_info.id, packet_info.cmd);
-				listener->hfi_prop_handler(packet_info.id,
-						packet_info.cmd, packet_info.payload_ptr,
-						packet_info.payload_size, listener);
+				listener->hfi_prop_handler(&packet_info, listener);
 			}
 
 			/* Remove and free the temporary entry */
@@ -1609,6 +1679,7 @@ int hfi_adapter_unpack_cmd_buf(struct hfi_client_t *ctx, struct hfi_cmdbuf_t *cm
 		}
 	}
 	mutex_unlock(&ctx->host->hfi_adapter_cmd_buf_list_lock);
+	wake_up_all(&ctx->host->cmd_buf_wq);
 
 	/* delete all the listeners marked for deletion based on remove_on_cb flag */
 	mutex_lock(&ctx->listener_lock);

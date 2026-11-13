@@ -18,10 +18,10 @@ def _register_module_to_map(module_map, name, path, config_option, srcs, config_
             nested_config = config_src
 
             for nested_src, nest_name in nested_config.items():
-                if nested_src == "True":
-                    for nest_src in nest_name:
-                        final_srcs = nest_name[nest_src]
-                        processed_config_srcs[nest_src] = final_srcs
+                if nested_src == True:
+                    processed_config_srcs[config_src_name] = {True: nest_name}
+                else:
+                    processed_config_srcs[nested_src] = {True: nest_name}
 
     for config_deps_name in config_deps:
         config_dep = config_deps[config_deps_name]
@@ -92,6 +92,7 @@ def define_target_variant_modules(target, variant, registry, modules, config_opt
             "//soc-repo:{}/drivers/virt/gunyah/gh_msgq".format(kernel_build_tv),
             "//soc-repo:{}/drivers/spmi/spmi-pmic-arb".format(kernel_build_tv),
             "//soc-repo:{}/drivers/soc/qcom/mem_buf/mem_buf_dev".format(kernel_build_tv),
+            "//soc-repo:{}/drivers/soc/qcom/secure_buffer".format(kernel_build_tv),
             "//soc-repo:{}/drivers/iommu/msm_dma_iommu_mapping".format(kernel_build_tv),
             "//soc-repo:{}/drivers/soc/qcom/socinfo".format(kernel_build_tv),
             "//soc-repo:{}/drivers/soc/qcom/panel_event_notifier".format(kernel_build_tv),

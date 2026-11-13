@@ -10,11 +10,13 @@
 #include <linux/err.h>
 #include <linux/version.h>
 #include <linux/ktime.h>
+#include <linux/suspend.h>
 #include <linux/pinctrl/qcom-pinctrl.h>
 
 #include "msm_drv.h"
 #include "hfi_msm_drv.h"
 #include "sde_connector.h"
+#include "sde_edid_parser.h"
 #include "hfi_connector.h"
 #include "msm_mmu.h"
 #include "dsi_display.h"
@@ -6524,8 +6526,13 @@ static int dsi_display_bind(struct device *dev,
 	if (!display->panel_node && !display->fw)
 		return 0;
 
+	if (!display->panel) {
+		DSI_ERR("[%s] invalid panel\n", display->name);
+		return -EINVAL;
+	}
+
 	/* defer bind if ext bridge driver is not loaded */
-	if (display->panel && display->panel->host_config.ext_bridge_mode) {
+	if (display->panel->host_config.ext_bridge_mode) {
 		for (i = 0; i < display->ext_bridge_cnt; i++) {
 			if (!of_drm_find_bridge(
 					display->ext_bridge[i].node_of)) {
@@ -6552,6 +6559,7 @@ static int dsi_display_bind(struct device *dev,
 	}
 
 	atomic_set(&display->clkrate_change_pending, 0);
+	atomic_set(&display->cmd_seq_no, 0);
 	display->cached_clk_rate = 0;
 
 	memset(&info, 0x0, sizeof(info));
@@ -6780,7 +6788,7 @@ static void dsi_display_unbind(struct device *dev,
 	mutex_unlock(&display->display_lock);
 }
 
-#if IS_ENABLED(CONFIG_HIBERNATE)
+#if IS_ENABLED(CONFIG_HIBERNATION) || IS_ENABLED(CONFIG_DEEPSLEEP)
 static int dsi_display_pm_freeze(struct device *dev)
 {
 	struct platform_device *pdev = to_platform_device(dev);
@@ -6833,6 +6841,21 @@ static int dsi_display_pm_restore(struct device *dev)
 	if (!hfi_kms)
 		return -EINVAL;
 
+	/*
+	 * Rebind DSI HFI client to current active adapter on restore.
+	 * Prevent stale host/session usage after hibernation.
+	 */
+	if (display->dsi_hfi_info && display->dsi_hfi_info->hfi_client &&
+			hfi_kms->hfi_adapter &&
+			(display->dsi_hfi_info->hfi_adapter != hfi_kms->hfi_adapter ||
+			 display->dsi_hfi_info->hfi_client->host != hfi_kms->hfi_adapter)) {
+		DSI_WARN("rebinding dsi hfi client: old_adapter=%pK new_adapter=%pK old_host=%pK\n",
+			display->dsi_hfi_info->hfi_adapter, hfi_kms->hfi_adapter,
+			display->dsi_hfi_info->hfi_client->host);
+		display->dsi_hfi_info->hfi_adapter = hfi_kms->hfi_adapter;
+		display->dsi_hfi_info->hfi_client->host = hfi_kms->hfi_adapter;
+	}
+
 	rc = hfi_kms_send_trace_cfg(hfi_kms, HFI_TRUE);
 	if (rc) {
 		DSI_ERR("failed to send trace config to DCP, rc: %d\n", rc);
@@ -6858,11 +6881,34 @@ static int dsi_display_pm_restore(struct device *dev)
 
 	return rc;
 }
+
+#if IS_ENABLED(CONFIG_DEEPSLEEP)
+static int dsi_display_pm_suspend(struct device *dev)
+{
+	if (pm_suspend_target_state == PM_SUSPEND_MEM)
+		return dsi_display_pm_freeze(dev);
+
+	return 0;
+}
+
+static int dsi_display_pm_resume(struct device *dev)
+{
+	if (pm_suspend_target_state == PM_SUSPEND_MEM)
+		return dsi_display_pm_restore(dev);
+
+	return 0;
+}
+#endif
+
 static const struct dev_pm_ops dsi_display_pm_ops = {
 	.freeze = dsi_display_pm_freeze,
 	.restore = dsi_display_pm_restore,
+#if IS_ENABLED(CONFIG_DEEPSLEEP)
+	.suspend = dsi_display_pm_suspend,
+	.resume = dsi_display_pm_resume,
+#endif
 };
-#endif /* CONFIG_HIBERNATE */
+#endif /* CONFIG_HIBERNATION || CONFIG_DEEPSLEEP */
 
 static const struct component_ops dsi_display_comp_ops = {
 	.bind = dsi_display_bind,
@@ -6875,9 +6921,9 @@ static struct platform_driver dsi_display_driver = {
 	.driver = {
 		.name = "msm-dsi-display",
 		.of_match_table = dsi_display_dt_match,
-#if IS_ENABLED(CONFIG_HIBERNATE)
+#if IS_ENABLED(CONFIG_HIBERNATION) || IS_ENABLED(CONFIG_DEEPSLEEP)
 		.pm = &dsi_display_pm_ops,
-#endif /* CONFIG_HIBERNATE */
+#endif /* CONFIG_HIBERNATION || CONFIG_DEEPSLEEP */
 		.suppress_bind_attrs = true,
 	},
 };
@@ -7390,6 +7436,104 @@ static int dsi_display_drm_ext_atomic_check(struct drm_connector *connector,
 			display->ext_conn, state);
 }
 
+static int dsi_display_drm_ext_config_hdr(struct drm_connector *connector,
+		void *disp,
+		struct sde_connector_state *c_state)
+{
+	struct dsi_display *display = disp;
+	struct drm_connector *ext_conn;
+	struct drm_property *hdr_prop = NULL;
+	struct drm_mode_object *obj;
+	int i, rc;
+
+	if (!display || !display->ext_conn) {
+		DSI_ERR("HDR bridge: no ext_conn, skipping\n");
+		return 0;
+	}
+
+	ext_conn = display->ext_conn;
+
+	if (!ext_conn->funcs || !ext_conn->funcs->atomic_set_property) {
+		DSI_ERR("HDR bridge: ext_conn has no atomic_set_property\n");
+		return 0;
+	}
+
+	/* find the "hdr_metadata" drm_property registered on the sde connector */
+	obj = &connector->base;
+
+	for (i = 0; i < obj->properties->count; i++) {
+		if (!strcmp(obj->properties->properties[i]->name, "hdr_metadata")) {
+			hdr_prop = obj->properties->properties[i];
+			break;
+		}
+	}
+
+	if (!hdr_prop) {
+		DSI_ERR("HDR bridge: hdr_metadata property not found on connector\n");
+		return 0;
+	}
+
+	rc = ext_conn->funcs->atomic_set_property(ext_conn,
+			ext_conn->state, hdr_prop,
+			(uint64_t)(uintptr_t)&c_state->hdr_meta);
+
+	if (rc)
+		DSI_ERR("HDR bridge: ext_conn atomic_set_property failed rc=%d\n", rc);
+	return rc;
+}
+
+/*
+ * dsi_display_drm_ext_get_hdr_info - populate SDE connector HDR caps from
+ * the ext-bridge EDID.
+ *
+ * Called as the sde_connector_ops.get_hdr_info hook for DSI displays that
+ * drive an external HDMI bridge (lt9611uxd). The bridge stores its EDID on
+ * its own drm_connector, exposed via edid_blob_ptr (set by
+ * drm_connector_update_edid_property() during get_modes). We reconstruct
+ * the struct edid from that blob and feed it to
+ * sde_edid_update_connector_info(), which parses the HDR Static Metadata
+ * results (hdr_supported, hdr_eotf, hdr_max_luminance, etc.) directly into
+ * the sde_connector fields without re-adding display modes.
+ * sde_connector_update_hdr_props() then packages those fields into the DRM
+ * blob.
+ *
+ * This mirrors what happens for native HDMI/DP: sde_get_edid() →
+ * sde_parse_edid() → sde_edid_update_connector_info() →
+ * sde_edid_parse_hdr_db().
+ */
+static int dsi_display_drm_ext_get_hdr_info(struct drm_connector *connector,
+		void *disp)
+{
+	struct dsi_display *display = disp;
+	struct drm_connector *ext_conn;
+	struct edid *edid;
+	struct sde_edid_ctrl edid_ctrl;
+	struct sde_connector *c_conn;
+
+	if (!display || !display->ext_conn) {
+		DSI_ERR("HDR get_hdr_info: no ext_conn, skipping\n");
+		return 0;
+	}
+
+	ext_conn = display->ext_conn;
+
+	if (!ext_conn->edid_blob_ptr || !ext_conn->edid_blob_ptr->data) {
+		DSI_ERR("HDR get_hdr_info: ext_conn has no EDID blob yet\n");
+		return 0;
+	}
+
+	edid = (struct edid *)ext_conn->edid_blob_ptr->data;
+
+	memset(&edid_ctrl, 0, sizeof(edid_ctrl));
+	edid_ctrl.edid = edid;
+
+	sde_edid_update_connector_info(connector, &edid_ctrl);
+
+	c_conn = to_sde_connector(connector);
+
+	return 0;
+}
+
 static int dsi_display_ext_get_info(struct drm_connector *connector,
 	struct msm_display_info *info, void *disp)
 {
@@ -7811,6 +7955,15 @@ int dsi_display_drm_ext_bridge_init(struct dsi_display *display,
 		if (display->ext_conn->helper_private->atomic_check)
 			sde_conn->ops.atomic_check =
 				dsi_display_drm_ext_atomic_check;
+
+		sde_conn->ops.config_hdr = dsi_display_drm_ext_config_hdr;
+
+		sde_conn->ops.get_hdr_info = dsi_display_drm_ext_get_hdr_info;
+
+		sde_conn->ops.get_info =
+				dsi_display_ext_get_info;
+		sde_conn->ops.get_mode_info =
+				dsi_display_ext_get_mode_info;
 
 		/* add support to attach/detach */
 		display->host.ops = &dsi_host_ext_ops;
