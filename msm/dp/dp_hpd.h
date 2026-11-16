@@ -7,12 +7,25 @@
 #define _DP_HPD_H_
 
 #include <linux/types.h>
-#include <linux/usb/usbpd.h>
+#include <linux/err.h>
+#include <linux/list.h>
 #include "dp_parser.h"
 #include "dp_catalog.h"
 #include "dp_aux_bridge.h"
 
 struct device;
+
+/**
+ * enum plug_orientation - Type-C cable plug orientation
+ * @ORIENTATION_NONE: orientation unknown or cable not connected
+ * @ORIENTATION_CC1:  CC1 pin used for configuration
+ * @ORIENTATION_CC2:  CC2 pin used for configuration
+ */
+enum plug_orientation {
+	ORIENTATION_NONE,
+	ORIENTATION_CC1,
+	ORIENTATION_CC2,
+};
 
 /**
  * enum dp_hpd_type - dp hpd type

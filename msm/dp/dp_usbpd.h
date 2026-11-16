@@ -7,6 +7,7 @@
 #define _DP_USBPD_H_
 
 #include <linux/types.h>
+#include <linux/err.h>
 #include "dp_hpd.h"
 
 
@@ -60,10 +61,9 @@ struct dp_usbpd {
  * sink/usb device. This module will notify the client using
  * the callback functions about the connection and status.
  */
-#else
 struct dp_hpd *dp_usbpd_get(struct device *dev, struct dp_hpd_cb *cb);
 void dp_usbpd_put(struct dp_hpd *pd);
-#if 0
+#else
 static inline struct dp_hpd *dp_usbpd_get(struct device *dev,
 		struct dp_hpd_cb *cb)
 {
@@ -73,6 +73,5 @@ static inline struct dp_hpd *dp_usbpd_get(struct device *dev,
 static inline void dp_usbpd_put(struct dp_hpd *pd)
 {
 }
-#endif
 #endif /* CONFIG_DRM_MSM_DP_USBPD_LEGACY */
 #endif /* _DP_USBPD_H_ */

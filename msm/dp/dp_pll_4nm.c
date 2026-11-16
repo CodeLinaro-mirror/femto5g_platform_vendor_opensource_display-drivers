@@ -21,7 +21,6 @@
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/iopoll.h>
-#include <linux/usb/usbpd.h>
 #include <linux/kernel.h>
 #include <linux/regmap.h>
 #include "clk-regmap-mux.h"

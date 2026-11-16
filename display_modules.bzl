@@ -49,9 +49,11 @@ module_entry(
             "msm/dp/dp_pll.c",
             "msm/dp/dp_pll_5nm.c",
             "msm/dp/dp_pll_4nm.c",
-            "msm/dp/dp_usbpd.c",
             "msm/sde_hdcp_1x.c",
             "msm/sde_hdcp_2x.c",
+        ],
+        "CONFIG_DRM_MSM_DP_USBPD_LEGACY": [
+            "msm/dp/dp_usbpd.c",
         ],
         "CONFIG_DRM_MSM_DP_MST": [
             "msm/dp/dp_mst_drm.c",

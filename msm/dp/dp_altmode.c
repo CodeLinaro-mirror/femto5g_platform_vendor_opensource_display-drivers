@@ -14,7 +14,6 @@
 #include <linux/platform_device.h>
 #include <linux/usb/dwc3-msm.h>
 #include <linux/usb/pd_vdo.h>
-#include <linux/usb/usbpd.h>
 
 #include "dp_altmode.h"
 #include "dp_debug.h"
