@@ -707,6 +707,12 @@ static int _msm_hyp_connector_init_caps(
 		case PANEL_ROTATE_NONE:
 			snprintf(buf, sizeof(buf), "%s", "none");
 			break;
+		case PANEL_ROTATE_90:
+			snprintf(buf, sizeof(buf), "%s", "rot 90");
+			break;
+		case PANEL_ROTATE_270:
+			snprintf(buf, sizeof(buf), "%s", "rot 270");
+			break;
 		case PANEL_ROTATE_180:
 			snprintf(buf, sizeof(buf), "%s", "horz & vert flip");
 			break;
