@@ -117,6 +117,9 @@ struct dp_display {
 			const char **display_type);
 	int (*mst_get_fixed_topology_display_type)(struct dp_display *dp_display,
 			u32 strm_id, const char **display_type);
+	bool (*mst_is_skip_edid)(struct dp_display *dp_display);
+	int (*mst_get_port_edid)(struct dp_display *dp_display,
+			int port, const u8 **edid, u32 *size);
 };
 
 void *get_ipc_log_context(void);

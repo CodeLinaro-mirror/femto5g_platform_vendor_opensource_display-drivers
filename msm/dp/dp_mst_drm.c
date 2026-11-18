@@ -1023,6 +1023,30 @@ static int dp_mst_connector_get_modes(struct drm_connector *connector,
 	DP_MST_DEBUG_V("enter:\n");
 	SDE_EVT32_EXTERNAL(SDE_EVTLOG_FUNC_ENTRY, connector->base.id);
 
+	if (dp_display->mst_is_skip_edid &&
+			dp_display->mst_is_skip_edid(dp_display)) {
+		int port_idx;
+		const u8 *sim_edid = NULL;
+		u32 sim_edid_size = 0;
+
+		for (port_idx = 0; port_idx < MAX_DP_MST_DRM_BRIDGES; port_idx++) {
+			if (mst->mst_bridge[port_idx].fixed_connector == connector) {
+				dp_display->mst_get_port_edid(dp_display, port_idx,
+						&sim_edid, &sim_edid_size);
+				break;
+			}
+		}
+
+		if (sim_edid && sim_edid_size) {
+			edid = kmemdup(sim_edid, sim_edid_size, GFP_KERNEL);
+			if (!edid)
+				goto end;
+			DP_MST_DEBUG("conn:%d skip_edid: using sim EDID port:%d\n",
+					connector->base.id, port_idx);
+			goto update_edid;
+		}
+	}
+
 	mutex_lock(&mst->edid_lock);
 
 	if (c_conn->cached_edid)
@@ -1061,6 +1085,7 @@ duplicate_edid:
 		goto end;
 	}
 
+update_edid:
 	rc = dp_display->mst_connector_update_edid(dp_display,
 			connector, edid);
 

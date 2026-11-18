@@ -4074,6 +4074,23 @@ static int dp_display_mst_get_fixed_topology_display_type(
 	return 0;
 }
 
+static bool dp_display_mst_is_skip_edid(struct dp_display *dp_display)
+{
+	struct dp_display_private *dp;
+
+	dp = container_of(dp_display, struct dp_display_private, dp_display);
+	return dp_sim_is_skip_edid(dp->aux_bridge);
+}
+
+static int dp_display_mst_get_port_edid(struct dp_display *dp_display,
+		int port, const u8 **edid, u32 *size)
+{
+	struct dp_display_private *dp;
+
+	dp = container_of(dp_display, struct dp_display_private, dp_display);
+	return dp_sim_get_port_edid(dp->aux_bridge, port, edid, size);
+}
+
 static int dp_display_probe(struct platform_device *pdev)
 {
 	int rc = 0;
@@ -4156,6 +4173,8 @@ static int dp_display_probe(struct platform_device *pdev)
 	g_dp_display->get_display_type = dp_display_get_display_type;
 	g_dp_display->mst_get_fixed_topology_display_type =
 				dp_display_mst_get_fixed_topology_display_type;
+	g_dp_display->mst_is_skip_edid = dp_display_mst_is_skip_edid;
+	g_dp_display->mst_get_port_edid = dp_display_mst_get_port_edid;
 
 	rc = component_add(&pdev->dev, &dp_display_comp_ops);
 	if (rc) {
