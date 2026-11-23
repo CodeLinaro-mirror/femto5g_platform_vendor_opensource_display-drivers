@@ -2154,13 +2154,48 @@ static int _sde_kms_setup_displays(struct drm_device *dev,
 
 		for (idx = 0; idx < sde_kms->dp_stream_count &&
 				priv->num_encoders < max_encoders; idx++) {
+			struct dp_display *dp_mst = display;
+			const char *display_type = NULL;
+
 			info.h_tile_instance[0] = idx;
+
+			/*get mst fixed display type from definition of DTS
+			 *directly
+			 * */
+			if (dp_mst->mst_get_fixed_topology_display_type)
+				dp_mst->mst_get_fixed_topology_display_type(dp_mst,
+						idx, &display_type);
+
+			/*reset display_type value in info for every mst stream*/
+			if (display_type) {
+				if (!strcmp(display_type, "primary"))
+					info.display_type = SDE_CONNECTOR_PRIMARY;
+				else if (!strcmp(display_type, "secondary"))
+					info.display_type = SDE_CONNECTOR_SECONDARY;
+				else
+					info.display_type = SDE_CONNECTOR_UNDEFINED;
+			}
+
+			/*sde encoder init for every mst stream*/
 			encoder = sde_encoder_init(dev, &info);
 			if (IS_ERR_OR_NULL(encoder)) {
 				SDE_ERROR("dp mst encoder init failed %d\n", i);
 				continue;
 			}
 
+			/*update encoder display_type*/
+			if (info.display_type != SDE_CONNECTOR_UNDEFINED) {
+				struct sde_encoder_virt *sde_enc = to_sde_encoder_virt(encoder);
+
+				if (sde_enc->disp_info.display_type == SDE_CONNECTOR_UNDEFINED) {
+					sde_enc->disp_info.display_type = info.display_type;
+
+					SDE_DEBUG("encoder %d disp_info.display_type updated to %d\n",
+							DRMID(encoder), info.display_type);
+				}
+			}
+
+			/*sde bridge init for every mst stream*/
 			rc = dp_mst_drm_bridge_init(display, encoder);
 			if (rc) {
 				SDE_ERROR("dp mst bridge %d init failed, %d\n",

@@ -1964,12 +1964,15 @@ static int dsi_display_debugfs_init(struct dsi_display *display)
 	struct dentry *dir, *dump_file, *misr_data;
 	char name[MAX_NAME_SIZE];
 	char panel_name[SEC_PANEL_NAME_MAX_LEN];
-	char secondary_panel_str[] = "_secondary";
+	char dsi0_panel_str[] = "_DSI0";
+	char dsi1_panel_str[] = "_DSI1";
 	int i;
 
 	strlcpy(panel_name, display->name, SEC_PANEL_NAME_MAX_LEN);
-	if (strcmp(display->display_type, "secondary") == 0)
-		strlcat(panel_name, secondary_panel_str, SEC_PANEL_NAME_MAX_LEN);
+	if (display->display_index == DSI_0)
+		strlcat(panel_name, dsi0_panel_str, SEC_PANEL_NAME_MAX_LEN);
+	else if (display->display_index == DSI_1)
+		strlcat(panel_name, dsi1_panel_str, SEC_PANEL_NAME_MAX_LEN);
 
 	dir = debugfs_create_dir(panel_name, NULL);
 	if (IS_ERR_OR_NULL(dir)) {
@@ -2571,7 +2574,7 @@ error:
 }
 
 static void dsi_display_parse_cmdline_topology(struct dsi_display *display,
-					unsigned int display_type)
+					unsigned int display_index)
 {
 	char *boot_str = NULL;
 	char *str = NULL;
@@ -2579,12 +2582,12 @@ static void dsi_display_parse_cmdline_topology(struct dsi_display *display,
 	unsigned long cmdline_topology = NO_OVERRIDE;
 	unsigned long cmdline_timing = NO_OVERRIDE;
 
-	if (display_type >= MAX_DSI_ACTIVE_DISPLAY) {
-		DSI_ERR("display_type=%d not supported\n", display_type);
+	if (display_index >= DSI_MAX) {
+		DSI_ERR("display_index=%d not supported\n", display_index);
 		goto end;
 	}
 
-	if (display_type == DSI_PRIMARY)
+	if (display_index == DSI_0)
 		boot_str = dsi_display_primary;
 	else
 		boot_str = dsi_display_secondary;
@@ -3553,7 +3556,7 @@ static int dsi_display_clocks_init(struct dsi_display *display)
 	struct dsi_clk_link_set *pll = &display->clock_info.pll_clks;
 	char *dsi_clock_name;
 
-	if (!strcmp(display->display_type, "primary"))
+	if (display->display_index == DSI_0)
 		dsi_clock_name = "qcom,dsi-select-clocks";
 	else
 		dsi_clock_name = "qcom,dsi-select-sec-clocks";
@@ -4126,12 +4129,16 @@ static int dsi_display_parse_dt(struct dsi_display *display)
 	struct device_node *of_node = display->pdev->dev.of_node;
 	char *dsi_ctrl_name, *dsi_phy_name;
 
-	if (!strcmp(display->display_type, "primary")) {
+	if (display->display_index == DSI_0) {
 		dsi_ctrl_name = "qcom,dsi-ctrl-num";
 		dsi_phy_name = "qcom,dsi-phy-num";
-	} else {
+	} else if (display->display_index == DSI_1) {
 		dsi_ctrl_name = "qcom,dsi-sec-ctrl-num";
 		dsi_phy_name = "qcom,dsi-sec-phy-num";
+	} else {
+		DSI_ERR("exceed DSI physical interface number\n");
+		rc = -EINVAL;
+		goto error;
 	}
 
 	display->ctrl_count = dsi_display_get_phandle_count(display,
@@ -4232,7 +4239,7 @@ static int dsi_display_res_init(struct dsi_display *display)
 	display->panel = dsi_panel_get(&display->pdev->dev,
 				display->panel_node,
 				display->parser_node,
-				display->display_type,
+				display->display_index,
 				display->cmdline_topology,
 				display->trusted_vm_env);
 	if (IS_ERR_OR_NULL(display->panel)) {
@@ -5979,10 +5986,10 @@ static void dsi_display_firmware_display(const struct firmware *fw,
 
 		display->fw = fw;
 
-		if (!strcmp(display->display_type, "primary"))
+		if (display->display_index == DSI_0)
 			display->name = "dsi_firmware_display";
 
-		else if (!strcmp(display->display_type, "secondary"))
+		else if (display->display_index == DSI_1)
 			display->name = "dsi_firmware_display_secondary";
 
 	} else {
@@ -5999,7 +6006,7 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 {
 	struct dsi_display *display = NULL;
 	struct device_node *node = NULL, *panel_node = NULL, *mdp_node = NULL;
-	int rc = 0, index = DSI_PRIMARY;
+	int rc = 0;
 	bool firm_req = false;
 	struct dsi_display_boot_param *boot_disp;
 
@@ -6041,12 +6048,25 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 	display->display_type = of_get_property(pdev->dev.of_node,
 				"label", NULL);
 	if (!display->display_type)
-		display->display_type = "primary";
+		display->display_type = "secondary";
 
-	if (!strcmp(display->display_type, "secondary"))
-		index = DSI_SECONDARY;
+	if (of_property_read_u32(pdev->dev.of_node, "cell-index",
+				&display->display_index)) {
+		DSI_ERR("DSI didn't set cell-index\n");
+		rc =  -EINVAL;
+		goto end;
+	}
 
-	boot_disp = &boot_displays[index];
+	if (display->display_index >= DSI_MAX) {
+		DSI_ERR("The number of DSI display devices exceed\n");
+		rc =  -EINVAL;
+		goto end;
+	}
+
+	DSI_INFO("Found dsi display, display_type: %s, display_index: %d\n",
+			display->display_type, display->display_index);
+
+	boot_disp = &boot_displays[display->display_index];
 	node = pdev->dev.of_node;
 	if (boot_disp->boot_disp_en) {
 		/* The panel name should be same as UEFI name index */
@@ -6068,7 +6088,7 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 	display->pdev = pdev;
 	display->boot_disp = boot_disp;
 
-	dsi_display_parse_cmdline_topology(display, index);
+	dsi_display_parse_cmdline_topology(display, display->display_index);
 
 	platform_set_drvdata(pdev, display);
 
@@ -6082,13 +6102,13 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 	if (!(boot_displays[DSI_PRIMARY].boot_disp_en ||
 			boot_displays[DSI_SECONDARY].boot_disp_en) &&
 			IS_ENABLED(CONFIG_DSI_PARSER)) {
-		if (!strcmp(display->display_type, "primary"))
+		if (display->display_index == DSI_0)
 			firm_req = !request_firmware_nowait(
 				THIS_MODULE, 1, "dsi_prop",
 				&pdev->dev, GFP_KERNEL, display,
 				dsi_display_firmware_display);
 
-		else if (!strcmp(display->display_type, "secondary"))
+		else if (display->display_index == DSI_1)
 			firm_req = !request_firmware_nowait(
 				THIS_MODULE, 1, "dsi_prop_sec",
 				&pdev->dev, GFP_KERNEL, display,

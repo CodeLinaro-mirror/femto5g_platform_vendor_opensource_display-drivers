@@ -2345,7 +2345,7 @@ static int dsi_panel_parse_power_cfg(struct dsi_panel *panel)
 	if (panel->host_config.ext_bridge_mode)
 		return 0;
 
-	if (!strcmp(panel->type, "primary"))
+	if (panel->dsi_index == DSI_PANEL_0)
 		supply_name = "qcom,panel-supply-entries";
 	else
 		supply_name = "qcom,panel-sec-supply-entries";
@@ -2390,7 +2390,7 @@ static int dsi_panel_parse_gpios(struct dsi_panel *panel)
 	struct dsi_parser_utils *utils = &panel->utils;
 	char *reset_gpio_name, *mode_set_gpio_name;
 
-	if (!strcmp(panel->type, "primary")) {
+	if (panel->dsi_index == DSI_PANEL_0) {
 		reset_gpio_name = "qcom,platform-reset-gpio";
 		mode_set_gpio_name = "qcom,panel-mode-gpio";
 	} else {
@@ -2496,7 +2496,7 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 	struct dsi_parser_utils *utils = &panel->utils;
 	char *bl_name = NULL;
 
-	if (!strcmp(panel->type, "primary"))
+	if (panel->dsi_index == DSI_PANEL_0)
 		bl_name = "qcom,mdss-dsi-bl-pmic-control-type";
 	else
 		bl_name = "qcom,mdss-dsi-sec-bl-pmic-control-type";
@@ -3607,7 +3607,7 @@ static void dsi_panel_setup_vm_ops(struct dsi_panel *panel, bool trusted_vm_env)
 struct dsi_panel *dsi_panel_get(struct device *parent,
 				struct device_node *of_node,
 				struct device_node *parser_node,
-				const char *type,
+				u32 dsi_index,
 				int topology_override,
 				bool trusted_vm_env)
 {
@@ -3624,7 +3624,7 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 
 	panel->panel_of_node = of_node;
 	panel->parent = parent;
-	panel->type = type;
+	panel->dsi_index = dsi_index;
 
 	dsi_panel_update_util(panel, parser_node);
 	utils = &panel->utils;
