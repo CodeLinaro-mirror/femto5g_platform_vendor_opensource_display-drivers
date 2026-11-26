@@ -188,6 +188,9 @@ static int dp_parser_misc(struct dp_parser *parser)
 	parser->force_connect_mode = of_property_read_bool(of_node,
 			"qcom,dp-force-connect-mode");
 
+	parser->audio_en = of_property_read_bool(of_node,
+			"qcom,dp-audio-en");
+
 	return 0;
 }
 

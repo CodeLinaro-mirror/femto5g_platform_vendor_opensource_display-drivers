@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * Copyright (c) 2012-2021, The Linux Foundation. All rights reserved.
  */
 
@@ -1747,7 +1747,8 @@ static int dp_panel_read_edid(struct dp_panel *dp_panel,
 	}
 end:
 	edid = dp_panel->edid_ctrl->edid;
-	dp_panel->audio_supported = drm_detect_monitor_audio(edid);
+	dp_panel->audio_supported = panel->parser->audio_en &&
+			drm_detect_monitor_audio(edid);
 
 	return ret;
 }
@@ -2911,12 +2912,16 @@ static int dp_panel_read_sink_sts(struct dp_panel *dp_panel, u8 *sts, u32 size)
 static int dp_panel_update_edid(struct dp_panel *dp_panel, struct edid *edid)
 {
 	int rc;
+	struct dp_panel_private *panel;
+
+	panel = container_of(dp_panel, struct dp_panel_private, dp_panel);
 
 	dp_panel->edid_ctrl->edid = edid;
 	sde_parse_edid(dp_panel->edid_ctrl);
 
 	rc = _sde_edid_update_modes(dp_panel->connector, dp_panel->edid_ctrl);
-	dp_panel->audio_supported = drm_detect_monitor_audio(edid);
+	dp_panel->audio_supported = panel->parser->audio_en &&
+			drm_detect_monitor_audio(edid);
 
 	return rc;
 }
