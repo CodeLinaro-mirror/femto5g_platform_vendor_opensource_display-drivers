@@ -112,6 +112,15 @@ struct hdmi_panel_private {
 	enum hdmi_panel_dhdr_state dhdr_state;
 	struct drm_msm_ext_hdr_metadata cached_dhdr_meta;
 
+	/*
+	 * Cached raw HDR10+ dynamic metadata payload (as captured from
+	 * userspace via sde_connector_get_dyn_hdr_meta()), for replay when
+	 * setup_hdr() is called with a NULL hdr_meta pointer. The live
+	 * connector state's dyn_hdr_meta is cleared after each atomic
+	 * commit, so it cannot be relied upon at replay time.
+	 */
+	u8 cached_dhdr_payload[SDE_CONNECTOR_DHDR_MEMPOOL_MAX_SIZE];
+	int cached_dhdr_payload_size;
 	/* DRM Connector associated with this panel. */
 	struct drm_connector *connector;
 };
@@ -923,25 +932,20 @@ static void _hdmi_panel_flush_hdr_iframe(struct hdmi_panel_private *panel)
  *
  * VSIF payload PB0..PB27 written to GENERIC1_0..6 (7 regs × 4 bytes = 28 B):
  *   PB0     checksum (sum of all header+payload bytes = 0 mod 256)
- *   PB1..3  IEEE OUI 0x000C03 LSB-first: 0x03, 0x0C, 0x00
- *   PB4     application_version = 0x01 (HDR10+)
- *   PB5     EOTF[2:0]
- *   PB6     metadata_descriptor_id = 0x00 (type 1)
- *   PB7..8  display_primaries_x[0] LSB/MSB
- *   PB9..10 display_primaries_y[0] LSB/MSB
- *   PB11..12 display_primaries_x[1] LSB/MSB
- *   PB13..14 display_primaries_y[1] LSB/MSB
- *   PB15..16 display_primaries_x[2] LSB/MSB
- *   PB17..18 display_primaries_y[2] LSB/MSB
- *   PB19..20 white_point_x LSB/MSB
- *   PB21..22 white_point_y LSB/MSB
- *   PB23..24 max_luminance LSB/MSB
- *   PB25..26 min_luminance LSB/MSB
+ *   PB1..3  IEEE OUI 0x90848B (HDR10+ registered OUI) LSB-first: 0x8B, 0x84, 0x90
+ *   PB4..26 application_version + ST2094-40 dynamic metadata, taken verbatim
+ *           from dynamic_hdr_payload[1..23] (dynamic_hdr_payload[0] is a
+ *           type-marker byte redundant with the VSIF Type already written
+ *           to GENERIC1_HDR, so it is skipped). Falls back to static fields
+ *           from drm_msm_ext_hdr_metadata when no dynamic payload is present.
  *   PB27    padding (0x00)
  */
+#define HDMI_DHDR_VSIF_TYPE_MARKER_LEN	1
+#define HDMI_DHDR_VSIF_PB4_PB26_LEN	23
 static void _hdmi_panel_config_dhdr_vsif(
 		struct hdmi_panel_private *panel,
-		struct drm_msm_ext_hdr_metadata *meta)
+		struct drm_msm_ext_hdr_metadata *meta,
+		u8 *dhdr_payload, int dhdr_payload_size)
 {
 	/* PB0 = checksum placeholder, PB1..PB27 = 27 VSIF payload bytes */
 	u8 pb[28];
@@ -950,33 +954,52 @@ static void _hdmi_panel_config_dhdr_vsif(
 
 	memset(pb, 0, sizeof(pb));
 
-	pb[1]  = 0x03;  /* IEEE OUI[0]: HDMI LLC, LSB first */
-	pb[2]  = 0x0C;  /* IEEE OUI[1] */
-	pb[3]  = 0x00;  /* IEEE OUI[2] */
-	pb[4]  = 0x01;  /* application_version: HDR10+ */
-	pb[5]  = meta->eotf & 0x7;
-	pb[6]  = 0x00;  /* metadata_descriptor_id: static type 1 */
-	pb[7]  = HDMI_GET_LSB(meta->display_primaries_x[0]);
-	pb[8]  = HDMI_GET_MSB(meta->display_primaries_x[0]);
-	pb[9]  = HDMI_GET_LSB(meta->display_primaries_y[0]);
-	pb[10] = HDMI_GET_MSB(meta->display_primaries_y[0]);
-	pb[11] = HDMI_GET_LSB(meta->display_primaries_x[1]);
-	pb[12] = HDMI_GET_MSB(meta->display_primaries_x[1]);
-	pb[13] = HDMI_GET_LSB(meta->display_primaries_y[1]);
-	pb[14] = HDMI_GET_MSB(meta->display_primaries_y[1]);
-	pb[15] = HDMI_GET_LSB(meta->display_primaries_x[2]);
-	pb[16] = HDMI_GET_MSB(meta->display_primaries_x[2]);
-	pb[17] = HDMI_GET_LSB(meta->display_primaries_y[2]);
-	pb[18] = HDMI_GET_MSB(meta->display_primaries_y[2]);
-	pb[19] = HDMI_GET_LSB(meta->white_point_x);
-	pb[20] = HDMI_GET_MSB(meta->white_point_x);
-	pb[21] = HDMI_GET_LSB(meta->white_point_y);
-	pb[22] = HDMI_GET_MSB(meta->white_point_y);
-	pb[23] = HDMI_GET_LSB(meta->max_luminance);
-	pb[24] = HDMI_GET_MSB(meta->max_luminance);
-	pb[25] = HDMI_GET_LSB(meta->min_luminance);
-	pb[26] = HDMI_GET_MSB(meta->min_luminance);
-	/* pb[27] = 0x00 padding */
+	pb[1]  = HDMI_GET_LSB(VSVDB_HDR10_PLUS_IEEE_CODE);  /* IEEE OUI[0]: HDR10+, LSB first */
+	pb[2]  = (VSVDB_HDR10_PLUS_IEEE_CODE >> 8) & 0xFF;  /* IEEE OUI[1] */
+	pb[3]  = (VSVDB_HDR10_PLUS_IEEE_CODE >> 16) & 0xFF; /* IEEE OUI[2] */
+	if (dhdr_payload && dhdr_payload_size > HDMI_DHDR_VSIF_TYPE_MARKER_LEN) {
+		/*
+		 * dhdr_payload[0] is the redundant VSIF type marker
+		 * (0x81, already written to GENERIC1_HDR's Type field).
+		 * dhdr_payload[1..] is the real application_version +
+		 * ST2094-40 per-frame metadata; copy it verbatim into
+		 * PB4 onward.
+		 */
+		int copy_len = dhdr_payload_size - HDMI_DHDR_VSIF_TYPE_MARKER_LEN;
+
+		if (copy_len > HDMI_DHDR_VSIF_PB4_PB26_LEN)
+			copy_len = HDMI_DHDR_VSIF_PB4_PB26_LEN; /* PB4..PB26 */
+
+		memcpy(&pb[4], &dhdr_payload[1], copy_len);
+
+		HDMI_DEBUG("DHDR VSIF: using dynamic payload, size=%d copy_len=%d\n",
+				dhdr_payload_size, copy_len);
+	} else {
+		pb[4]  = 0x01;  /* application_version: HDR10+ */
+		pb[5]  = meta->eotf & 0x7;
+		pb[6]  = 0x00;  /* metadata_descriptor_id: static type 1 */
+		pb[7]  = HDMI_GET_LSB(meta->display_primaries_x[0]);
+		pb[8]  = HDMI_GET_MSB(meta->display_primaries_x[0]);
+		pb[9]  = HDMI_GET_LSB(meta->display_primaries_y[0]);
+		pb[10] = HDMI_GET_MSB(meta->display_primaries_y[0]);
+		pb[11] = HDMI_GET_LSB(meta->display_primaries_x[1]);
+		pb[12] = HDMI_GET_MSB(meta->display_primaries_x[1]);
+		pb[13] = HDMI_GET_LSB(meta->display_primaries_y[1]);
+		pb[14] = HDMI_GET_MSB(meta->display_primaries_y[1]);
+		pb[15] = HDMI_GET_LSB(meta->display_primaries_x[2]);
+		pb[16] = HDMI_GET_MSB(meta->display_primaries_x[2]);
+		pb[17] = HDMI_GET_LSB(meta->display_primaries_y[2]);
+		pb[18] = HDMI_GET_MSB(meta->display_primaries_y[2]);
+		pb[19] = HDMI_GET_LSB(meta->white_point_x);
+		pb[20] = HDMI_GET_MSB(meta->white_point_x);
+		pb[21] = HDMI_GET_LSB(meta->white_point_y);
+		pb[22] = HDMI_GET_MSB(meta->white_point_y);
+		pb[23] = HDMI_GET_LSB(meta->max_luminance);
+		pb[24] = HDMI_GET_MSB(meta->max_luminance);
+		pb[25] = HDMI_GET_LSB(meta->min_luminance);
+		pb[26] = HDMI_GET_MSB(meta->min_luminance);
+		/* pb[27] = 0x00 padding */
+	}
 
 	/* Checksum: HB0+HB1+HB2+PB0..PB27 = 0 mod 256 */
 	checksum = 0x81 + 0x01 + 0x1b;
@@ -1334,7 +1357,10 @@ static int hdmi_panel_setup_hdr(struct hdmi_panel *hdmi_panel,
 		if (panel->dhdr_state == DHDR_SENDING) {
 			/* Replay VSIF channel (HPG Table 51 sequence) */
 			_hdmi_panel_config_dhdr_vsif(panel,
-					&panel->cached_dhdr_meta);
+					&panel->cached_dhdr_meta,
+					panel->cached_dhdr_payload,
+					panel->cached_dhdr_payload_size);
+
 			_hdmi_panel_enable_dhdr_vsif(panel);
 			/* Replay static infoframe for dual-path sinks */
 			_hdmi_panel_config_hdr_iframe(panel,
@@ -1397,11 +1423,30 @@ static int hdmi_panel_setup_hdr(struct hdmi_panel *hdmi_panel,
 			 * Always flush the static infoframe immediately so both
 			 * channels are synchronised at the same frame boundary.
 			 */
+			struct sde_connector_dyn_hdr_metadata *dyn_hdr = NULL;
+
+			if (panel->connector)
+				dyn_hdr = sde_connector_get_dyn_hdr_meta(panel->connector);
 			memcpy(&panel->cached_dhdr_meta, hdr_meta,
 					sizeof(struct drm_msm_ext_hdr_metadata));
+			if (dyn_hdr && dyn_hdr->dynamic_hdr_payload_size > 0) {
+				int size = dyn_hdr->dynamic_hdr_payload_size;
+
+				if (size > SDE_CONNECTOR_DHDR_MEMPOOL_MAX_SIZE)
+					size = SDE_CONNECTOR_DHDR_MEMPOOL_MAX_SIZE;
+
+				memcpy(panel->cached_dhdr_payload,
+						dyn_hdr->dynamic_hdr_payload, size);
+				panel->cached_dhdr_payload_size = size;
+			} else {
+				panel->cached_dhdr_payload_size = 0;
+			}
 			panel->dhdr_state = DHDR_SENDING;
 
-			_hdmi_panel_config_dhdr_vsif(panel, hdr_meta);
+			_hdmi_panel_config_dhdr_vsif(panel, hdr_meta,
+					panel->cached_dhdr_payload,
+					panel->cached_dhdr_payload_size);
+
 			_hdmi_panel_enable_dhdr_vsif(panel);
 
 			/* HPG steps 4-6: UPDATE toggle + SEND */
@@ -1415,6 +1460,7 @@ static int hdmi_panel_setup_hdr(struct hdmi_panel *hdmi_panel,
 				_hdmi_panel_disable_dhdr_vsif(panel);
 				memset(&panel->cached_dhdr_meta, 0,
 					sizeof(struct drm_msm_ext_hdr_metadata));
+				panel->cached_dhdr_payload_size = 0;
 				panel->dhdr_state = DHDR_IDLE;
 			}
 
