@@ -45,7 +45,11 @@
 #define CTL_FETCH_PIPE_ACTIVE         0x0FC
 #define CTL_INVALID_BIT               0xffff
 
-#define CTL_SSPP_FLUSH_MASK              0x3041807
+/*
+ * CTL_FLUSH bits of all SSPPs, must match sspp_tbl[] in sde_hw_ctl.c:
+ * VIG0..3 = 0,1,2,18  DMA0..3 = 11,12,24,25  DMA4/5 = 13,14
+ */
+#define CTL_SSPP_FLUSH_MASK              0x3047807
 #define FLUSH_MASK_ALL                   0xfffffff
 
 /* SDE_ROI_MISR_CTL */
