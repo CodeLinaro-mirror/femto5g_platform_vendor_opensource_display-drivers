@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #define pr_fmt(fmt)	"[drm-dp] %s: " fmt, __func__
@@ -31,6 +31,7 @@
 #include "sde_hdcp.h"
 #include "dp_debug.h"
 #include "dp_mst_sim.h"
+#include "dp_gpio_hpd.h"
 
 #define DP_MST_DEBUG(fmt, ...) pr_debug(fmt, ##__VA_ARGS__)
 
@@ -3517,6 +3518,10 @@ static void dp_pm_complete(struct device *dev)
 	if (dp->is_connected && !dp->power_on) {
 		dp->aux->abort(dp->aux, true);
 		dp->ctrl->abort(dp->ctrl, true);
+	}
+
+	if (dp->hpd && (dp->hpd->type == DP_HPD_GPIO)) {
+		dp_gpio_hpd_queue_recheck(dp->hpd);
 	}
 }
 

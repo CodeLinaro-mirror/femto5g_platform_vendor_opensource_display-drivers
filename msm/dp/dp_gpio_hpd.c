@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 #define pr_fmt(fmt)	"[drm-dp] %s: " fmt, __func__
 
@@ -347,6 +348,27 @@ static int dp_gpio_hpd_register(struct dp_hpd *dp_hpd)
 	queue_work(gpio_hpd->wq, &gpio_hpd->work);
 
 	return 0;
+}
+
+void dp_gpio_hpd_queue_recheck(struct dp_hpd *dp_hpd)
+{
+	struct dp_gpio_hpd_private *gpio_hpd = NULL;
+	bool gpio_hpd_state = false;
+	int rc = 0;
+
+	if (!dp_hpd) {
+		pr_err("invalid input dp_hpd\n");
+		return;
+	}
+
+	gpio_hpd = container_of(dp_hpd, struct dp_gpio_hpd_private, base);
+
+	gpio_hpd_state = (gpio_get_value_cansleep(gpio_hpd->gpio_cfg.gpio) != 0);
+	pr_info("sw_hpd_state: %d, actual_hpd_state: %d\n", dp_hpd->hpd_high, gpio_hpd_state);
+
+	rc = dp_gpio_hpd_register(dp_hpd);
+	if (rc)
+		pr_err("failed to queue hpd recheck, rc=%d\n", rc);
 }
 
 struct dp_hpd *dp_gpio_hpd_get(struct device *dev,
