@@ -474,6 +474,38 @@ int dp_sim_read_dpcd_reg(struct dp_aux_bridge *bridge,
 	return dp_sim_read_dpcd_regs(sim_dev, dpcd, size, offset);
 }
 
+bool dp_sim_is_skip_edid(struct dp_aux_bridge *bridge)
+{
+	struct dp_sim_device *sim_dev;
+
+	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG))
+		return false;
+
+	sim_dev = to_dp_sim_dev(bridge);
+
+	return (sim_dev->sim_mode & DP_SIM_MODE_EDID) || sim_dev->skip_edid;
+}
+
+int dp_sim_get_port_edid(struct dp_aux_bridge *bridge,
+		int port, const u8 **edid, u32 *size)
+{
+	struct dp_sim_device *sim_dev;
+
+	if (!bridge || !(bridge->flag & DP_SIM_BRIDGE_PRIV_FLAG)
+			|| !edid || !size)
+		return -EINVAL;
+
+	sim_dev = to_dp_sim_dev(bridge);
+
+	if (port < 0 || port >= sim_dev->port_num)
+		return -EINVAL;
+
+	*edid = sim_dev->ports[port].edid;
+	*size = sim_dev->ports[port].edid_size;
+
+	return 0;
+}
+
 static void dp_sim_update_dtd(struct edid *edid,
 		struct drm_display_mode *mode)
 {
