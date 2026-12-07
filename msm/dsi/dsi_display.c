@@ -7746,6 +7746,9 @@ static inline bool dsi_display_mode_switch_autorefresh(
 	if (!display || !display->drm_conn || !cur || !adj)
 		return false;
 
+	if (display->config.panel_mode != DSI_OP_CMD_MODE)
+		return false;
+
 	if (cur->timing.refresh_rate == adj->timing.refresh_rate)
 		return false;
 
@@ -7756,8 +7759,12 @@ static inline bool dsi_display_mode_switch_autorefresh(
 	sde_enc = to_sde_encoder_virt(drm_enc);
 	phys_enc = sde_enc ? sde_enc->cur_master : NULL;
 
-	return phys_enc && phys_enc->ops.is_autorefresh_enabled &&
-			phys_enc->ops.is_autorefresh_enabled(phys_enc);
+	if (!phys_enc || phys_enc->enable_state != SDE_ENC_ENABLED ||
+			!display->drm_conn->state)
+		return false;
+
+	return !!sde_connector_get_property(display->drm_conn->state,
+			CONNECTOR_PROP_AUTOREFRESH);
 }
 
 /**
